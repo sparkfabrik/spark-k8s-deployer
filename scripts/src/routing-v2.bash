@@ -127,7 +127,7 @@ resolve_targets() {
       _resolver_log "SPARK_K8S_CONFIG must contain a single routing v2 marker with version, source and digest."
       return 1
     fi
-  elif resolver_has_routing_marker; then
+  elif [ -n "${SPARK_K8S_CONFIG:-}" ] && resolver_has_marker_yaml "${SPARK_K8S_CONFIG}"; then
     _resolver_log "The routing v2 marker requires SPARK_GEN_CONFIG_JSON schema_version 4 and matching routing."
     return 1
   elif [ "$?" -ne 1 ]; then

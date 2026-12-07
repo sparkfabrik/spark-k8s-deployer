@@ -34,7 +34,9 @@ report() {
 
 DIGEST="sha256:$(printf '%064d' 1)"
 MARKER="${WORK}/marker"
+BLOCK_SCALAR_CONFIG="${TEST_DIR}/fixtures/v1-block-scalar-ref.yaml"
 printf 'version: 2\nsource: SPARK_GEN_CONFIG_JSON\ndigest: %s\n' "${DIGEST}" >"${MARKER}"
+printf 'version:\n  2\nsource:\n  SPARK_GEN_CONFIG_JSON\ndigest:\n  %s\n' "${DIGEST}" >"${WORK}/multiline-marker"
 sed 's/1$/2/' "${MARKER}" >"${WORK}/stale-marker"
 printf '\n---\nclusters: []\n' >"${WORK}/trailing-document"
 cat "${MARKER}" "${WORK}/trailing-document" >"${WORK}/marker-stream"
@@ -116,6 +118,9 @@ run_resolver_cases() {
   assert_resolution "v2 with a matching marker can resolve a single-target publication snapshot" 0 \
     '.env == "dev" and (.multi == false)' \
     "$(jq -c 'del(.routing.envs[1])' "${CONFIG}")" "${WORK}/flow-marker" feature/one
+
+  assert_resolution "a parsed multiline marker can resolve a matching v2 publication" 0 \
+    '.env == "prod" and .multi' "${CONFIG}" "${WORK}/multiline-marker" main
 
   assert_resolution "an unclaimed tag uses the default without matching a same-named branch" 0 \
     '.env == "fallback" and (.multi == false)' "${CONFIG}" "${MARKER}" '' main
@@ -206,6 +211,9 @@ run_resolver_cases() {
   assert_resolution "an outer version 2 document without routing allows the legacy path" 4 'No routing v2 section' \
     '{"schema_version":2,"k8s":{}}' "${ROOT_DIR}/test/cluster-resolver/fixtures/basic.yaml" main
 
+  assert_resolution "marker-like text inside a v1 ref allows the legacy path" 4 'No routing v2 section' \
+    '{"schema_version":2,"k8s":{}}' "${BLOCK_SCALAR_CONFIG}" main
+
   assert_resolution "an outer version 3 document without routing allows the legacy path" 4 'No routing v2 section' \
     '{"schema_version":3,"k8s":{}}' "${ROOT_DIR}/test/cluster-resolver/fixtures/basic.yaml" main
 
@@ -270,8 +278,19 @@ assert_no_kube() {
 printf '\nLegacy marker guards\n'
 assert_no_kube "resolve-cluster emits nothing and returns 5 for a marker" 5 '' \
   env SPARK_K8S_CONFIG="${MARKER}" CI_COMMIT_BRANCH=main "${SCRIPTS}/resolve-cluster"
-assert_no_kube "resolve-cluster detects the marker with no parser" 5 '' \
-  env PATH="${WORK}/no-parser" SPARK_K8S_CONFIG="${WORK}/quoted-marker" CI_COMMIT_BRANCH=main "${SCRIPTS}/resolve-cluster"
+assert_no_kube "resolve-cluster parses a multiline marker" 5 '' \
+  env SPARK_K8S_CONFIG="${WORK}/multiline-marker" CI_COMMIT_BRANCH=main "${SCRIPTS}/resolve-cluster"
+
+if legacy_output="$(SPARK_K8S_CONFIG="${ROOT_DIR}/test/cluster-resolver/fixtures/basic.yaml" \
+  CI_COMMIT_BRANCH=main CI_COMMIT_TAG='' "${SCRIPTS}/resolve-cluster" 2>&1)" &&
+  block_scalar_output="$(SPARK_K8S_CONFIG="${BLOCK_SCALAR_CONFIG}" CI_COMMIT_BRANCH=main CI_COMMIT_TAG='' \
+    "${SCRIPTS}/resolve-cluster" 2>&1)" &&
+  [ "${block_scalar_output}" = "${legacy_output}" ] &&
+  grep -qxF "export K8S_CLUSTER_NAME='example-prod'" <<<"${legacy_output}"; then
+  report "resolve-cluster resolves main with the same v1 exports despite marker-like text in a ref"
+else
+  report "resolve-cluster with marker-like text in a block scalar ref" "${legacy_output}" "${block_scalar_output:-}"
+fi
 
 TEMPLATE="${ROOT_DIR}/templates/functions/spark-k8s-cluster-resolver.yml"
 setup_body="$(yq4 'explode(.) | .[".spark-k8s-cluster-resolver"].before_script[]' "${TEMPLATE}" |
@@ -296,6 +315,15 @@ assert_no_kube "the shared legacy guard refuses marker state" 1 'Routing v2 mark
 assert_no_kube "the shared legacy guard refuses a raw marker despite resolved state" 1 'Routing v2 marker' \
   env PATH="${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${MARKER}" \
   sh -ec "${require_body}"$'\nhelm upgrade --install example'
+assert_no_kube "the shared legacy guard parses a multiline marker despite resolved state" 1 'Routing v2 marker' \
+  env SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${WORK}/multiline-marker" \
+  sh -ec "${require_body}"$'\nhelm upgrade --install example'
+assert_no_kube "the shared legacy guard ignores marker-like text in an indented v1 ref without yq4" 0 '' \
+  env PATH="${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${BLOCK_SCALAR_CONFIG}" sh -ec "${require_body}"
+# shellcheck disable=SC2016
+assert_no_kube "the Bash legacy guard ignores marker-like text in an indented v1 ref without yq4" 0 '' \
+  env PATH="${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${BLOCK_SCALAR_CONFIG}" \
+  bash -ec 'source "$1"; require_legacy_cluster' bash "${SCRIPTS}/src/functions.bash"
 assert_no_kube "the shared legacy guard fails when the text check cannot classify input" 1 'Unable to check SPARK_K8S_CONFIG' \
   env PATH="${WORK}/broken-text:${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${MARKER}" \
   sh -ec "${require_body}"$'\nhelm upgrade --install example'
@@ -306,7 +334,7 @@ for entry in deploy helm-init destroy kubectl; do
     env SPARK_K8S_CLUSTER_RESOLVED='' SPARK_K8S_CONFIG="${MARKER}" bash "${SCRIPTS}/${entry}"
   assert_no_kube "${entry} detects a quoted incomplete marker without yq4 and with resolved state" 1 'Routing v2 marker' \
     env PATH="${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${WORK}/quoted-marker" bash "${SCRIPTS}/${entry}"
-  assert_no_kube "${entry} detects an inline marker when yq4 fails" 1 'Routing v2 marker' \
+  assert_no_kube "${entry} refuses input when yq4 fails" 1 'Unable to check SPARK_K8S_CONFIG' \
     env PATH="${WORK}/broken-parser:${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 \
     SPARK_K8S_CONFIG="$(cat "${WORK}/flow-marker")" bash "${SCRIPTS}/${entry}"
   assert_no_kube "${entry} fails when the text check cannot classify input" 1 'Unable to check SPARK_K8S_CONFIG' \
@@ -323,7 +351,7 @@ else
 fi
 
 kubeconfig_env=(
-  SPARK_K8S_CONFIG='' SPARK_K8S_CLUSTER_RESOLVED=1
+  SPARK_K8S_CONFIG="${BLOCK_SCALAR_CONFIG}" SPARK_K8S_CLUSTER_RESOLVED=1
   K8S_CLUSTER_NAME=example-old K8S_LOCATION=europe-west1 GCP_PROJECT_ID=example-project
   K8S_USE_DNS_ENDPOINT=0 KUBE_NAMESPACE=example-prod KUBECONFIG="${WORK}/template.kubeconfig"
 )
@@ -340,7 +368,7 @@ if setup_output="$(env "${kubeconfig_env[@]}" bash -ec "${kubeconfig_body}" 2>&1
   grep -qxF 'gcloud container clusters get-credentials example-old --location europe-west1 --project example-project' "${ROUTING_TEST_CALLS}" &&
   grep -qxF 'kubectl config set-context --current --namespace=example-prod' "${ROUTING_TEST_CALLS}" &&
   grep -qxF 'namespace: example-prod' "${WORK}/template.kubeconfig"; then
-  report "GKE setup fetches credentials and scopes the context when defer is unset"
+  report "GKE setup fetches credentials for a v1 file with marker-like text in a ref"
 else
   report "GKE default setup" "${setup_output}" "$(cat "${ROUTING_TEST_CALLS}")"
 fi
@@ -379,12 +407,12 @@ run_job() {
 }
 
 assert_job_marker() {
-  local description="${1}" output rc
-  shift
+  local description="${1}" diagnostic="${2}" output rc
+  shift 2
   : >"${ROUTING_TEST_CALLS}"
   output="$(run_job "$@" 1 2>&1)"
   rc=$?
-  if [ "${rc}" -eq 1 ] && [ ! -s "${ROUTING_TEST_CALLS}" ] && grep -q 'Routing v2 marker detected' <<<"${output}"; then
+  if [ "${rc}" -eq 1 ] && [ ! -s "${ROUTING_TEST_CALLS}" ] && grep -qF "${diagnostic}" <<<"${output}"; then
     report "${description}"
   else
     report "${description}" "expected exit 1 before authentication or Kubernetes calls, got ${rc}" \
@@ -402,13 +430,13 @@ for job in stop-environment rollback-release; do
   missing_parser="${job_body//\/scripts\/resolve-cluster/${SCRIPTS}/resolve-cluster}"
   overridden="SPARK_K8S_CLUSTER_RESOLVED=1"$'\n'"${kubeconfig_body}"$'\n'"${job_script}"
 
-  assert_job_marker "${job} rejects the marker before WIF with no resolver" \
+  assert_job_marker "${job} rejects the marker before WIF with no resolver" 'Routing v2 marker detected' \
     "${PATH}" "${MARKER}" "${missing_resolver}"
-  assert_job_marker "${job} rejects the marker before WIF with no parser" \
+  assert_job_marker "${job} rejects the marker before WIF with no parser" 'Routing v2 marker detected' \
     "${WORK}/no-parser" "${WORK}/quoted-marker" "${missing_parser}"
-  assert_job_marker "${job} rejects the marker before WIF with a broken parser" \
+  assert_job_marker "${job} rejects input before WIF with a broken parser" 'Unable to check SPARK_K8S_CONFIG' \
     "${WORK}/broken-parser:${WORK}/no-parser" "${MARKER}" "${missing_parser}"
-  assert_job_marker "${job} rejects the raw marker with overridden setup and resolved state" \
+  assert_job_marker "${job} rejects the raw marker with overridden setup and resolved state" 'Routing v2 marker detected' \
     "${WORK}/no-parser" "$(cat "${WORK}/flow-marker")" "${overridden}"
 
   : >"${ROUTING_TEST_CALLS}"

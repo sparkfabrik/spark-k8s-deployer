@@ -402,7 +402,7 @@ resolver_schema_file() {
   done
 }
 
-# Detect the published block or flow marker without a YAML parser. Keep this in
+# Detect a canonical marker at the document root without a parser. Keep this in
 # sync with the standalone CI templates, which also run without the deployer image.
 resolver_has_marker_text() (
   [ -n "${SPARK_K8S_CONFIG:-}" ] || return 1
@@ -411,44 +411,51 @@ resolver_has_marker_text() (
     marker_input="$(cat <"${marker_input}")" || return 2
   fi
   printf '%s\n' "${marker_input}" | awk '
-    /^[[:space:]]*#/ { next }
+    /^[[:space:]#]/ { next }
     {
       gsub(/["\047]/, "")
       sub(/[[:space:]]+#.*/, "")
-      sub(/^[[:space:]]*---[[:space:]]+/, "")
+      sub(/^---[[:space:]]+/, "")
     }
-    /^[[:space:]]*\{/ { flow = 1 }
-    !flow && $0 !~ /^[[:space:]]*(version|source)[[:space:]]*:/ { next }
-    /(^|[{,])[[:space:]]*version[[:space:]]*:[[:space:]]*2[[:space:]]*([,}]|$)/ { version = 1 }
-    /(^|[{,])[[:space:]]*source[[:space:]]*:[[:space:]]*SPARK_GEN_CONFIG_JSON[[:space:]]*([,}]|$)/ { source = 1 }
-    /}[[:space:]]*$/ { flow = 0 }
+    /^\{[^][{}]*\}[[:space:]]*$/ {
+      sub(/^\{[[:space:]]*/, "")
+      sub(/[[:space:]]*\}[[:space:]]*$/, "")
+      gsub(/,[[:blank:]]*/, "\n")
+    }
+    /(^|\n)version[[:blank:]]*:[[:blank:]]*2[[:blank:]]*(\n|$)/ { version = 1 }
+    /(^|\n)source[[:blank:]]*:[[:blank:]]*SPARK_GEN_CONFIG_JSON[[:blank:]]*(\n|$)/ { source = 1 }
     END { exit !(version && source) }
   '
 )
 
-# Detect a marker in parsed YAML, including alternate YAML forms. Digest
-# validation belongs to the v2 resolver.
+# Look at the parsed root keys. A marker with a malformed or absent digest
+# still blocks legacy jobs. The v2 reader validates the full marker.
 resolver_has_marker_yaml() {
   local config="${1}"
-  local query='select(tag == "!!map" and (.version | tag) == "!!int" and .version == 2 and .source == "SPARK_GEN_CONFIG_JSON")'
+  local found query
+  query='[select(tag == "!!map" and (.version | tag) == "!!int" and .version == 2 and
+  (.source | tag) == "!!str" and .source == "SPARK_GEN_CONFIG_JSON") |
+  pick(["version", "source", "digest"])] | length > 0'
 
   if [ -f "${config}" ]; then
-    yq4 e -e "${query}" -- "${config}" >/dev/null 2>&1
+    found="$(yq4 ea -p=yaml -o=yaml "${query}" -- "${config}" 2>/dev/null)" || return 2
   else
-    printf '%s\n' "${config}" | yq4 e -e "${query}" - >/dev/null 2>&1
+    found="$(printf '%s\n' "${config}" | yq4 ea -p=yaml -o=yaml "${query}" - 2>/dev/null)" || return 2
   fi
+  case "${found}" in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 
 resolver_has_routing_marker() {
-  local marker_status
-  if resolver_has_marker_text; then
-    return 0
-  else
-    marker_status=$?
-  fi
-  [ "${marker_status}" -eq 1 ] || return "${marker_status}"
-  [ -n "${SPARK_K8S_CONFIG:-}" ] && command -v yq4 >/dev/null 2>&1 &&
+  [ -n "${SPARK_K8S_CONFIG:-}" ] || return 1
+  if command -v yq4 >/dev/null 2>&1; then
     resolver_has_marker_yaml "${SPARK_K8S_CONFIG}"
+  else
+    resolver_has_marker_text
+  fi
 }
 
 # Validate against the generator schema and fail on violation. A missing jv or schema
@@ -868,10 +875,6 @@ resolve_cluster() {
   if [ -z "${SPARK_K8S_CONFIG:-}" ]; then
     _resolver_log "SPARK_K8S_CONFIG is not set, there is nothing to resolve."
     return 1
-  fi
-
-  if resolver_has_marker_text; then
-    return 5
   fi
 
   if ! command -v yq4 >/dev/null 2>&1; then
