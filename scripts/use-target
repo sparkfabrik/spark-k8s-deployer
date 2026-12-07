@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -eo pipefail
+
+fail() {
+  printf 'use-target: %s\n' "${1}" >&2
+  exit 1
+}
+
+if [ "$#" -ne 1 ] || [ -z "${1}" ]; then
+  fail "Usage: use-target <name>"
+fi
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -h "${SOURCE}" ]; do
+  DIR="$(cd -P "$(dirname "${SOURCE}")" && pwd)"
+  SOURCE="$(readlink "${SOURCE}")"
+  [[ "${SOURCE}" != /* ]] && SOURCE="${DIR}/${SOURCE}"
+done
+DEPLOY_ROOT_DIR="$(cd -P "$(dirname "${SOURCE}")" && pwd)"
+
+# shellcheck source=scripts/src/cluster-resolver.bash
+source "${DEPLOY_ROOT_DIR}/src/cluster-resolver.bash"
+# shellcheck source=scripts/src/routing-target.bash
+source "${DEPLOY_ROOT_DIR}/src/routing-target.bash"
+# shellcheck source=scripts/src/routing-v2.bash
+source "${DEPLOY_ROOT_DIR}/src/routing-v2.bash"
+
+kubeconfig_dir=""
+cleanup() {
+  if [ -n "${RESOLVER_TMP_CONFIG_DIR}" ]; then
+    rm -f -- "${RESOLVER_TMP_CONFIG_DIR}/cluster-config.yaml"
+    rmdir -- "${RESOLVER_TMP_CONFIG_DIR}"
+  fi
+  if [ -n "${kubeconfig_dir}" ]; then
+    rm -f -- "${kubeconfig_dir}/config"
+    rmdir -- "${kubeconfig_dir}"
+  fi
+}
+trap cleanup EXIT
+
+routing_resolve_env || exit $?
+routing_select_target "${1}" || exit $?
+
+for tool in gcloud kubectl; do
+  command -v "${tool}" >/dev/null 2>&1 || fail "${tool} is required."
+done
+
+name="${ROUTING_TARGET_NAME}"
+project="${ROUTING_TARGET_PROJECT}"
+location="${ROUTING_TARGET_LOCATION}"
+namespace="${ROUTING_TARGET_NAMESPACE}"
+
+# The exporting shell needs the file after this process exits.
+kubeconfig_dir="$(mktemp -d -t spark-k8s-target.XXXXXX)" || fail "Cannot create a private kubeconfig directory."
+if [[ "${kubeconfig_dir}" == *:* ]]; then
+  fail "The kubeconfig directory must not contain a colon."
+fi
+KUBECONFIG="${kubeconfig_dir}/config"
+export KUBECONFIG
+
+dns_flag=()
+if [ "${ROUTING_TARGET_DNS_FLAG}" = 1 ]; then
+  dns_flag=(--dns-endpoint)
+fi
+gcloud container clusters get-credentials "${name}" --project "${project}" \
+  --location "${location}" "${dns_flag[@]}" >&2 || fail "Could not fetch credentials for cluster '${name}'."
+
+expected_context="gke_${project}_${location}_${name}"
+context="$(kubectl config current-context)" || fail "Could not read the kubeconfig current context."
+cluster="$(kubectl config view --minify -o 'jsonpath={.contexts[0].context.cluster}')" || fail "Could not read the cluster for context '${context}'."
+if [ "${context}" != "${expected_context}" ] || [ "${cluster}" != "${expected_context}" ]; then
+  fail "Expected the current context to point to '${expected_context}'."
+fi
+if [ "${ROUTING_TARGET_DNS_FLAG}" = 1 ]; then
+  server="$(kubectl config view --minify -o 'jsonpath={.clusters[0].cluster.server}')" || fail "Could not read the DNS endpoint for cluster '${name}'."
+  [ "${server}" = "https://${ROUTING_TARGET_DNS_ENDPOINT}" ] || fail "The kubeconfig DNS endpoint does not match the endpoint for cluster '${name}'."
+fi
+
+# The control plane creates this object in every active namespace. Reading it
+# confirms existence with the runner's namespace-scoped permissions.
+kubectl get serviceaccount default --namespace="${namespace}" >/dev/null || fail "Could not read the default ServiceAccount in namespace '${namespace}' on cluster '${name}'."
+kubectl auth can-i get pods --namespace="${namespace}" >/dev/null || fail "Cannot get pods in namespace '${namespace}' on cluster '${name}'."
+kubectl config set-context --current --namespace="${namespace}" >/dev/null || fail "Could not set namespace '${namespace}' on the current context."
+
+chmod 600 "${KUBECONFIG}" || fail "Could not set kubeconfig permissions."
+kubeconfig_dir=""
+routing_emit_selected_target
+_resolver_emit_export KUBECONFIG "${KUBECONFIG}"
+_resolver_emit_export SPARK_K8S_CLUSTER_RESOLVED 1
+_resolver_emit_export SPARK_K8S_ROUTING_V2_CHECKED 1
+_resolver_emit_export SPARK_K8S_KUBECONFIG_READY 1

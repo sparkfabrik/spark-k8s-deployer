@@ -114,13 +114,22 @@ jobs:
         run: |
           shellcheck -x \
             scripts/resolve-cluster \
+            scripts/list-targets \
+            scripts/use-target \
             scripts/src/cluster-resolver.bash \
+            scripts/src/routing-target.bash \
+            scripts/src/routing-v2.bash \
             test/cluster-resolver/run.sh \
-            test/cluster-resolver/resolve-with-schema
+            test/cluster-resolver/resolve-with-schema \
+            test/routing-v2/run.sh \
+            test/routing-v2/mock-command
 
       # The suite also runs the schema gate against schemas/cluster-config.schema.json.
       - name: Run the cluster resolver test suite
         run: bash test/cluster-resolver/run.sh
+
+      - name: Run the routing v2 test suite
+        run: bash test/routing-v2/run.sh
 
   # Tags the per-platform digests of the build-push job as one multi-platform
   # image. Both platforms are required: nothing is published when either

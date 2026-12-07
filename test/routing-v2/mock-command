@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -eu
+
+tool="${0##*/}"
+printf '%s %s\n' "${tool}" "$*" >>"${ROUTING_TEST_CALLS}"
+failure="${ROUTING_TEST_FAILURE:-}"
+case "${tool} $*" in
+  "gcloud auth list --filter=status=ACTIVE --format=value(account)")
+    printf 'ci@example.net\n'
+    ;;
+  "gcloud container clusters get-credentials example-old --location europe-west1 --project example-project")
+    printf 'current-context: gke_example-project_europe-west1_example-old\n' >"${KUBECONFIG}"
+    ;;
+  "gcloud container clusters get-credentials "*)
+    [ "${failure}" != credentials ] || exit 1
+    # gcloud must see a fresh file even if the destination already exists.
+    [ ! -e "${KUBECONFIG}" ] || exit 2
+    if [ "${5}" = --project ]; then
+      project="${6}" location="${8}"
+    else
+      project="${8}" location="${6}"
+    fi
+    printf 'current-context: gke_%s_%s_%s\nserver: https://gke-example.%s.gke.goog\n' \
+      "${project}" "${location}" "${4}" "${location}" >"${KUBECONFIG}"
+    ;;
+  "kubectl config current-context")
+    [ "${failure}" != current-context ] || exit 1
+    sed -n 's/^current-context: //p' "${KUBECONFIG}"
+    ;;
+  'kubectl config view --minify -o jsonpath={.contexts[0].context.cluster}')
+    if [ "${failure}" = cluster ]; then
+      printf 'example-wrong-cluster\n'
+    else
+      sed -n 's/^current-context: //p' "${KUBECONFIG}"
+    fi
+    ;;
+  'kubectl config view --minify -o jsonpath={.clusters[0].cluster.server}')
+    if [ "${failure}" = dns ]; then
+      printf 'https://other.example.net\n'
+    else
+      sed -n 's/^server: //p' "${KUBECONFIG}"
+    fi
+    ;;
+  "kubectl get serviceaccount default --namespace="*) [ "${failure}" != namespace ] ;;
+  "kubectl auth can-i get pods --namespace="*) [ "${failure}" != auth ] ;;
+  "kubectl config set-context --current --namespace="*)
+    [ "${failure}" != set-context ] || exit 1
+    printf 'namespace: %s\n' "${4#--namespace=}" >>"${KUBECONFIG}"
+    ;;
+  *) exit 99 ;;
+esac

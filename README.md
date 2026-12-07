@@ -340,12 +340,12 @@ creation fails on an unresolved `!reference`.
 
 #### Tests
 
-The resolver has a test suite covering ref normalization, glob and regex
-semantics, ordering, the default fallback, specificity on the environment shape
-and the configuration errors. It needs `yq4`, `jv` and `jq`, so it runs inside
-the deployer image:
+The cluster resolver suite covers ref normalization, pattern matching, defaults
+and configuration errors. The routing v2 suite also tests marker handling and
+mocks `gcloud` and `kubectl` for kubeconfig preflight. Run both suites with the
+`yq4`, `jv` and `jq` shipped in the deployer image.
 
-```
+```bash
 make test-cluster-resolver
 ```
 
@@ -372,3 +372,22 @@ fixture is one of them: `name` is pattern-constrained in the real schema, so a
 cluster name carrying shell metacharacters is rejected by validation long before
 it reaches the resolver in production, which is the correct outcome and the
 reason that test needs the permissive schema to reach the code it covers.
+
+### Routing v2
+
+Shared setup configures one cluster for a job. It uses the only cluster of
+the matched environment or the cluster named by `SPARK_K8S_TARGET`. See
+[Deploying to several clusters](docs/multi-cluster.md) for job examples and
+the `list-targets` and `use-target` commands.
+
+Routing v2 comes from the top-level `routing` section of the
+`SPARK_GEN_CONFIG_JSON` File variable and follows the
+[routing v2 schema](schemas/routing-v2.schema.json). The v1 environment
+shape's ref specificity rules apply. When no explicit pattern matches,
+the optional `default: true` environment claims the ref.
+
+`SPARK_GEN_CONFIG_JSON` versions `2` and `3` support one target per environment
+and can keep the v1 configuration. Version `4` requires a matching
+`SPARK_K8S_CONFIG` marker with `version: 2`, `source: SPARK_GEN_CONFIG_JSON`
+and a `digest` that exactly matches `routing.digest`. Update pipelines
+to marker-aware templates and images before enabling multi-cluster routing.

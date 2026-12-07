@@ -1,0 +1,19 @@
+version: 1
+clusters:
+  - name: example-dev
+    project_id: example-dev-project
+    location: europe-west1
+    default: true
+    refs: []
+    dns_endpoint: gke-dev.example.gke.goog
+  - name: example-prod
+    project_id: example-prod-project
+    location: europe-west1
+    default: false
+    refs:
+      - |-
+        version: 2
+        source: SPARK_GEN_CONFIG_JSON
+        digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
+      - main
+    dns_endpoint: gke-prod.example.gke.goog
