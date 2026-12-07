@@ -24,7 +24,7 @@
       "required": ["env", "refs", "targets"],
       "properties": {
         "env": { "type": "string", "pattern": "^[^\u0000-\u001f\u007f]+$" },
-        "refs": { "type": "array", "items": { "type": "string", "pattern": "^[^\\r\\n]+$" } },
+        "refs": { "type": "array", "items": { "type": "string", "pattern": "^[^\u0000-\u001f\u007f-\u009f]+$" } },
         "default": { "type": "boolean" },
         "targets": {
           "type": "array",

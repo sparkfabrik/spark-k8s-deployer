@@ -2,12 +2,30 @@
 
 routing_read_json() {
   local config="${1}"
-  local query='[.] | select(length == 1) | .[0] | select(tag == "!!map") | pick(["routing"])'
+  local query='[.] | select(length == 1) | .[0] | select(tag == "!!map") | pick(["schema_version", "routing"])'
 
   if [ -f "${config}" ]; then
     yq4 ea -e -p=json -o=json -I=0 "${query}" -- "${config}"
   else
     printf '%s\n' "${config}" | yq4 ea -e -p=json -o=json -I=0 "${query}" -
+  fi
+}
+
+routing_marker_digest() {
+  local config="${1}"
+  local query='
+    [.] | select(length == 1) | .[0] |
+    select(tag == "!!map" and (keys | length) == 3 and
+      (.version | tag) == "!!int" and .version == 2 and
+      (.source | tag) == "!!str" and .source == "SPARK_GEN_CONFIG_JSON" and
+      (.digest | tag) == "!!str") |
+    .digest
+  '
+
+  if [ -f "${config}" ]; then
+    yq4 ea -e -p=yaml -o=json -I=0 "${query}" -- "${config}"
+  else
+    printf '%s\n' "${config}" | yq4 ea -e -p=yaml -o=json -I=0 "${query}" -
   fi
 }
 
@@ -47,7 +65,7 @@ routing_check_envs() {
     select((.value | (tag == "!!map" and
       (.env | (tag == "!!str" and test("^[^[:cntrl:]]+$"))) and
       ((has("default") | not) or (.default | tag) == "!!bool") and
-      ([.refs[] | select((tag == "!!str" and test("^[^\r\n]+$")) | not)] | length == 0) and
+      ([.refs[] | select((tag == "!!str" and test("^[^\\p{Cc}]+$")) | not)] | length == 0) and
       (.targets | (tag == "!!seq" and length >= 1 and length <= 3))
     )) | not) | .key
   ' "${file}")" || return 1
@@ -76,7 +94,7 @@ routing_check_envs() {
 }
 
 resolve_targets() {
-  local marker="" document routing digest marker_digest version
+  local document='{}' document_version="" has_routing routing digest marker_digest version
   local file multi_target_project ref kind default_index unready env
 
   if ! command -v yq4 >/dev/null 2>&1; then
@@ -84,29 +102,49 @@ resolve_targets() {
     return 1
   fi
 
-  if [ -n "${SPARK_K8S_CONFIG:-}" ]; then
-    marker="$(resolver_read_marker "${SPARK_K8S_CONFIG}")" || marker=""
+  if [ -n "${SPARK_GEN_CONFIG_JSON:-}" ]; then
+    if ! document="$(routing_read_json "${SPARK_GEN_CONFIG_JSON}")"; then
+      _resolver_log "SPARK_GEN_CONFIG_JSON must contain one JSON object."
+      return 1
+    fi
+    document_version="$(yq4 e -p=json -o=yaml '.schema_version | select(tag == "!!int")' - <<<"${document}")" || return 1
+    case "${document_version}" in
+      2 | 3 | 4) ;;
+      *)
+        _resolver_log "Unsupported or missing SPARK_GEN_CONFIG_JSON schema_version. Expected 2, 3 or 4."
+        return 1
+        ;;
+    esac
   fi
-  document='{}'
-  if [ -n "${SPARK_GEN_CONFIG_JSON:-}" ] &&
-    ! document="$(routing_read_json "${SPARK_GEN_CONFIG_JSON}")"; then
-    _resolver_log "SPARK_GEN_CONFIG_JSON must contain one JSON object."
+
+  has_routing="$(yq4 e -p=json -o=yaml 'has("routing")' - <<<"${document}")" || return 1
+  if [ "${document_version}" = 4 ]; then
+    if [ "${has_routing}" != true ] || [ -z "${SPARK_K8S_CONFIG:-}" ]; then
+      _resolver_log "SPARK_GEN_CONFIG_JSON schema_version 4 requires routing and a matching SPARK_K8S_CONFIG marker."
+      return 1
+    fi
+    if ! marker_digest="$(routing_marker_digest "${SPARK_K8S_CONFIG}" 2>/dev/null)"; then
+      _resolver_log "SPARK_K8S_CONFIG must contain a single routing v2 marker with version, source and digest."
+      return 1
+    fi
+  elif resolver_has_routing_marker; then
+    _resolver_log "The routing v2 marker requires SPARK_GEN_CONFIG_JSON schema_version 4 and matching routing."
+    return 1
+  elif [ "$?" -ne 1 ]; then
+    _resolver_log "Unable to check SPARK_K8S_CONFIG for a routing v2 marker."
     return 1
   fi
 
-  if [ "${document}" = '{}' ]; then
-    if [ -n "${marker}" ]; then
-      _resolver_log "The routing v2 marker requires a matching routing section in SPARK_GEN_CONFIG_JSON."
-      return 1
-    fi
+  if [ "${has_routing}" != true ]; then
     _resolver_log "No routing v2 section in SPARK_GEN_CONFIG_JSON."
     return 4
   fi
-  routing="$(yq4 e -o=json -I=0 '.routing' - <<<"${document}")" || return 1
-  if [ -n "${marker}" ]; then
-    marker_digest="$(yq4 e -o=json -I=0 '.digest | select(tag == "!!str")' - <<<"${marker}")" || return 1
+  # Encode JSON strings as YAML before passing them to the shared ref accessors.
+  # YAML parsing of raw JSON can normalize control characters before validation.
+  routing="$(yq4 e -p=json -o=yaml '.routing' - <<<"${document}")" || return 1
+  if [ "${document_version}" = 4 ]; then
     digest="$(yq4 e -o=json -I=0 '.digest | select(tag == "!!str")' - <<<"${routing}")" || return 1
-    if [ -z "${marker_digest}" ] || [ "${marker_digest}" != "${digest}" ]; then
+    if [ "${marker_digest}" != "${digest}" ]; then
       _resolver_log "The SPARK_K8S_CONFIG marker digest does not match the routing v2 digest."
       return 1
     fi
@@ -122,16 +160,15 @@ resolve_targets() {
     return 1
   fi
 
-  # The shared ref accessors expect yq4's unquoted YAML output.
   resolver_config_file "${routing}" || return 1
   file="${RESOLVER_CONFIG_FILE}"
   routing_validate_schema "${file}" || return 1
   routing_check_envs "${file}" || return 1
 
-  if [ -z "${marker}" ]; then
+  if [ "${document_version}" != 4 ]; then
     multi_target_project="$(yq4 e '[.envs[] | select((.targets | length) > 1)] | length > 0' "${file}")" || return 1
     if [ "${multi_target_project}" = true ]; then
-      _resolver_log "Multi-target routing requires a matching SPARK_K8S_CONFIG marker."
+      _resolver_log "Multi-target routing requires SPARK_GEN_CONFIG_JSON schema_version 4 and a matching SPARK_K8S_CONFIG marker."
       return 1
     fi
   fi
@@ -144,7 +181,7 @@ resolve_targets() {
   fi
 
   default_index="$(yq4 e '.envs | to_entries | .[] | select(.value.default == true) | .key' "${file}")" || return 1
-  resolver_select_env "${file}" "${ref}" "${kind}" "${default_index}" || return $?
+  resolver_select_env "${file}" "${ref}" "${kind}" "${default_index}" 2 || return $?
 
   unready="$(yq4 e ".envs[${RESOLVER_SELECTED}].targets | [.[] | select(.ready == false) | .name] | join(\", \")" "${file}")" || return 1
   if [ -n "${unready}" ]; then

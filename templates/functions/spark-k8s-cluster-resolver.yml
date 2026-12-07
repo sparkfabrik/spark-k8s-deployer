@@ -67,6 +67,7 @@
 # deploy_job:
 #   stage: deploy
 #   before_script:
+#     - !reference [.spark-k8s-reject-marker, script]
 #     - !reference [.gitlab-helper-functions, before_script]
 #     - !reference [.spark-k8s-cluster-resolver, before_script]
 #     - !reference [.gke-kubeconfig, before_script]
@@ -74,6 +75,41 @@
 #     # Skip when no cluster owns this ref (merge request pipelines). Job script only.
 #     - !reference [.spark-k8s-require-cluster, script]
 #     - helm upgrade --install ...
+
+# Legacy jobs run this before authentication, and again from the job script
+# when a project has overridden before_script.
+.spark-k8s-reject-marker:
+  script:
+    - &spark-k8s-marker-check |
+      spark_k8s_has_marker_text() (
+        [ -n "${SPARK_K8S_CONFIG:-}" ] || return 1
+        marker_input="${SPARK_K8S_CONFIG}"
+        if [ -f "${marker_input}" ]; then
+          marker_input="$(cat <"${marker_input}")" || return 2
+        fi
+        printf '%s\n' "${marker_input}" | awk '
+          /^[[:space:]]*#/ { next }
+          {
+            gsub(/["\047]/, "")
+            sub(/[[:space:]]+#.*/, "")
+            sub(/^[[:space:]]*---[[:space:]]+/, "")
+          }
+          /^[[:space:]]*\{/ { flow = 1 }
+          !flow && $0 !~ /^[[:space:]]*(version|source)[[:space:]]*:/ { next }
+          /(^|[{,])[[:space:]]*version[[:space:]]*:[[:space:]]*2[[:space:]]*([,}]|$)/ { version = 1 }
+          /(^|[{,])[[:space:]]*source[[:space:]]*:[[:space:]]*SPARK_GEN_CONFIG_JSON[[:space:]]*([,}]|$)/ { source = 1 }
+          /}[[:space:]]*$/ { flow = 0 }
+          END { exit !(version && source) }
+        '
+      )
+    - &spark-k8s-marker-guard |
+      if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = "marker" ] || spark_k8s_has_marker_text; then
+        echo "Routing v2 marker detected. This legacy job requires a single-target configuration." >&2
+        exit 1
+      elif [ "$?" -ne 1 ]; then
+        echo "Unable to check SPARK_K8S_CONFIG for a routing v2 marker." >&2
+        exit 1
+      fi
 
 .spark-k8s-cluster-resolver:
   before_script:
@@ -137,16 +173,22 @@
       if command -v section_end >/dev/null 2>&1; then
         section_end "spark-k8s-cluster-resolver"
       fi
+    - *spark-k8s-marker-check
+    - |
+      if [ "${SPARK_K8S_CLUSTER_RESOLVED}" != "marker" ] && spark_k8s_has_marker_text; then
+        unset K8S_CLUSTER_NAME GCP_PROJECT_ID K8S_LOCATION \
+          K8S_USE_DNS_ENDPOINT SPARK_K8S_CLUSTER_DNS_ENDPOINT
+        SPARK_K8S_CLUSTER_RESOLVED=marker
+        echo "Routing v2 marker detected. Cluster selection is deferred to the deploy job."
+      fi
 
 # Guard for legacy cluster-dependent jobs. Fail on a routing v2 marker and skip
 # successfully when no cluster owns the ref. Use at the start of the job script.
 .spark-k8s-require-cluster:
   script:
+    - *spark-k8s-marker-check
+    - *spark-k8s-marker-guard
     - |
-      if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = "marker" ]; then
-        echo "Routing v2 marker detected. This legacy job requires a single-target configuration." >&2
-        exit 1
-      fi
       if [ -n "${SPARK_K8S_CONFIG:-}" ] && [ "${SPARK_K8S_CLUSTER_RESOLVED:-0}" != "1" ]; then
         echo "No cluster owns the current ref, skipping this job."
         exit 0

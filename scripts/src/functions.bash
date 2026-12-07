@@ -34,15 +34,18 @@ print_debug_sleep_help() {
 
 require_legacy_cluster() {
   if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = marker ] || {
-    [ -n "${SPARK_K8S_CONFIG:-}" ] && command -v yq4 >/dev/null 2>&1 &&
+    [ -n "${SPARK_K8S_CONFIG:-}" ] &&
       (
         # A custom before_script may have skipped shared cluster resolution.
         # shellcheck source=scripts/src/cluster-resolver.bash
         source "${BASH_SOURCE[0]%/*}/cluster-resolver.bash"
-        resolver_read_marker "${SPARK_K8S_CONFIG}" >/dev/null
+        resolver_has_routing_marker
       )
   }; then
     printf '%s\n' "Routing v2 marker detected. This legacy command requires a single-target configuration." >&2
+    return 1
+  elif [ "$?" -ne 1 ]; then
+    printf '%s\n' "Unable to check SPARK_K8S_CONFIG for a routing v2 marker." >&2
     return 1
   fi
 }

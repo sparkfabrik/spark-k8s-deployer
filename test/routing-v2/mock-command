@@ -7,6 +7,12 @@ failure="${ROUTING_TEST_FAILURE:-}"
 context=gke_example-project_europe-west1_example-west1
 
 case "${tool} $*" in
+  "gcloud auth list --filter=status=ACTIVE --format=value(account)")
+    printf 'ci@example.net\n'
+    ;;
+  "gcloud container clusters get-credentials example-old --location europe-west1 --project example-project")
+    printf 'current-context: gke_example-project_europe-west1_example-old\n' >"${KUBECONFIG}"
+    ;;
   "gcloud container clusters get-credentials "*)
     [ "${failure}" != credentials ] || exit 1
     # gcloud must see a fresh file even if the destination already exists.
