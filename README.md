@@ -379,17 +379,19 @@ reason that test needs the permissive schema to reach the code it covers.
 targets. It reads the top-level `routing` section of the `SPARK_GEN_CONFIG_JSON`
 File variable and validates it against [the routing v2 schema](schemas/routing-v2.schema.json)
 when `jv` is available. The resolver also checks names, target counts, primary
-selection and ref patterns in the shell.
+selection and ref patterns in the shell. Ref patterns cannot contain control
+characters.
 
 The v1 environment shape's specificity rules apply. If no explicit pattern
 matches, the optional `default: true` environment claims the ref. Pipelines with
 neither a branch nor a tag skip resolution. The selected environment can deploy
 once all of its targets are ready.
 
-Projects with any multi-target environment publish a `SPARK_K8S_CONFIG` marker.
-Its `version` is `2`, its `source` is `SPARK_GEN_CONFIG_JSON`, and its `digest`
-must exactly match `routing.digest`. Projects with one target per environment
-can also publish the v1 configuration for existing deploy jobs.
+`SPARK_GEN_CONFIG_JSON` versions `2` and `3` support one target per environment
+and can keep the v1 configuration for existing deploy jobs. Version `4` requires
+both routing and a matching `SPARK_K8S_CONFIG` marker. The marker is one YAML
+object with `version: 2`, `source: SPARK_GEN_CONFIG_JSON` and a `digest` that
+exactly matches `routing.digest`.
 
 | Exit code | Result                                                                                                                                                                                 |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -413,6 +415,9 @@ target=$(printf '%s\n' "$plan" | jq -c '.targets[0]') || exit "$?"
 
 On a marker, `/scripts/resolve-cluster` exits `5` without export lines.
 Shared setup continues with `SPARK_K8S_CLUSTER_RESOLVED=marker` and skips
-kubeconfig generation. The shared legacy guard, deployer scripts, and stop and
-rollback jobs fail before a Kubernetes call. Update all deploy jobs to
-marker-aware templates and images before enabling multi-target routing.
+kubeconfig generation. Legacy deployer scripts, stop and rollback jobs check
+the raw marker before authentication or Kubernetes calls, even if `yq4` or the
+resolver is unavailable. Use `.spark-k8s-reject-marker` before authentication
+in custom legacy jobs and keep `.spark-k8s-require-cluster` at the start of
+their scripts. Update all deploy jobs to marker-aware templates and images
+before enabling multi-target routing.
