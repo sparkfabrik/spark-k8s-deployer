@@ -10,8 +10,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- [2026.12.11] - `resolve-targets` resolves routing v2 to the ready targets of the current environment in primary-first order.
-- [2026.12.11] - `target-kubeconfig` builds an isolated, namespace-scoped GKE kubeconfig for one routing target.
+- [2026.12.11] - Shared setup configures the environment's only cluster automatically. Jobs can set `SPARK_K8S_TARGET` to choose a cluster in a multi-cluster environment.
+- [2026.12.11] - `list-targets` lists the current environment's clusters and their readiness.
+- [2026.12.11] - `use-target <name>` switches a job to a named cluster with a fresh, namespace-scoped GKE kubeconfig.
 - [2026.10.27] - Renovate updates the `google-cloud-cli` tag and digest, and the `mkcert` version and commit, together.
 - [2026.10.26] - The deployer image is published for `linux/amd64` and `linux/arm64`.
 - [2026.10.26] - The published deployer image carries SBOM and provenance attestations.
@@ -31,7 +32,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- [2026.12.11] - Legacy stop and rollback jobs reject routing v2 markers before authentication, including in job images without the resolver or `yq4`.
+- [2026.12.11] - Stop and rollback jobs reject an unresolved routing v2 marker before authentication, including in job images without the resolver or `yq4`.
 - [2026.12.11] - Routing v2 rejects incompatible generator documents, multi-document markers, tied environment claims and ref patterns with control characters.
 - [2026.11.20] - `helm-init` no longer stops on `dev`, `develop` and `review-*` refs when Kubernetes refuses the `project-<id>-viewer-binding` or `project-<id>-developer-binding` RoleBinding for lack of RBAC permissions: it prints a warning naming the binding and goes on to add the Helm repositories, and team access must then be granted outside the deploy job. Any other failure still stops the job.
 - [2026.11.20] - A team RoleBinding with no users or groups configured is deleted instead of applied without subjects; a delete refused for lack of RBAC permissions prints a warning and the deploy continues.
