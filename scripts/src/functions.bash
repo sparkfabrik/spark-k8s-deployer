@@ -54,11 +54,19 @@ require_legacy_cluster() {
         resolver_has_routing_marker
       )
   }; then
-    if [ -n "${SPARK_K8S_AVAILABLE_TARGETS:-}" ]; then
-      printf 'Routing v2 marker detected. To select a cluster, set SPARK_K8S_TARGET to one of: %s\n' "${SPARK_K8S_AVAILABLE_TARGETS}" >&2
+    if [ -n "${SPARK_K8S_ROUTING_ENV:-}" ] && [ -n "${SPARK_K8S_AVAILABLE_TARGETS:-}" ]; then
+      local primary count
+      primary="${SPARK_K8S_AVAILABLE_TARGETS%%,*}"
+      count="$(awk -F, '{print NF}' <<<"${SPARK_K8S_AVAILABLE_TARGETS}")"
+      printf "This job needs a cluster, but environment '%s' runs on %s clusters and none is selected.\n" \
+        "${SPARK_K8S_ROUTING_ENV}" "${count}" >&2
+      printf 'Set SPARK_K8S_TARGET to one of: %s (primary)%s.\n' \
+        "${primary}" "${SPARK_K8S_AVAILABLE_TARGETS#"${primary}"}" >&2
     else
-      printf '%s\n' "Routing v2 marker detected. Run shared cluster setup with a compatible deployer image and set SPARK_K8S_TARGET for a multi-cluster environment." >&2
+      printf '%s\n' "This job needs a cluster, but none is selected." \
+        "Run shared cluster setup with a compatible deployer image and set SPARK_K8S_TARGET to the cluster name." >&2
     fi
+    printf '%s\n' "See https://github.com/sparkfabrik/spark-k8s-deployer/blob/master/docs/multi-cluster.md" >&2
     return 1
   elif [ "$?" -ne 1 ]; then
     printf '%s\n' "Unable to check SPARK_K8S_CONFIG for a routing v2 marker." >&2

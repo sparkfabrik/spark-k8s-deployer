@@ -184,45 +184,71 @@ routing_resolve_env() {
   fi
 
   default_index="$(yq4 e '.envs | to_entries | .[] | select(.value.default == true) | .key' "${file}")" || return 1
-  resolver_select_env "${file}" "${ref}" "${kind}" "${default_index}" 2
+  resolver_select_env "${file}" "${ref}" "${kind}" "${default_index}" 2 || return $?
+  ROUTING_MATCHED_ENV="$(yq4 e -o=json -I=0 "
+    .envs[${RESOLVER_SELECTED}] |
+    .targets |= ([.[] | select(.primary)] + [.[] | select(.primary | not)])
+  " "${file}")" || return 1
+  ROUTING_ENV_NAME="$(yq4 e -p=json -r '.env' - <<<"${ROUTING_MATCHED_ENV}")"
+}
+
+# Cluster labels are for display. Machine outputs use the original names and flags.
+# shellcheck disable=SC2016
+ROUTING_TARGET_LABEL='.primary as $primary | .name + ({"true": " (primary)", "false": ""}[$primary | to_string])'
+
+routing_log_unready_target() {
+  local ready
+  ready="$(yq4 e -p=json -r '
+    [.targets[] | select(.ready) | ('"${ROUTING_TARGET_LABEL}"')] | join(", ")
+  ' - <<<"${ROUTING_MATCHED_ENV}")" || return 1
+  _resolver_log "Cluster '${1}' of environment '${ROUTING_ENV_NAME}' is not ready yet."
+  if [ -n "${ready}" ]; then
+    _resolver_log "Retry once it is published as ready, or deploy to another cluster: ${ready}."
+  else
+    _resolver_log "No cluster of this environment is ready yet."
+  fi
 }
 
 routing_list_targets() {
-  local format="${1}" listing unready
-  listing="$(yq4 e -o=json -I=0 "
-    .envs[${RESOLVER_SELECTED}] |
-    {\"env\": .env, \"multi\": (.targets | length > 1),
-      \"targets\": (
-        .targets | ([.[] | select(.primary)] + [.[] | select(.primary | not)]) |
-        map(pick([\"name\", \"primary\", \"ready\", \"namespace\"]))
-      )
-    }
-  " "${RESOLVER_CONFIG_FILE}")" || return 1
+  local format="${1}" unready name
   if [ "${format}" = json ]; then
-    printf '%s\n' "${listing}"
+    yq4 e -p=json -o=json -I=0 '
+      {"env": .env, "multi": (.targets | length > 1),
+       "targets": (.targets | map(pick(["name", "primary", "ready", "namespace"])))}
+    ' - <<<"${ROUTING_MATCHED_ENV}" || return 1
   else
     yq4 e -p=json -r '
       "Environment: " + .env,
-      (.targets[] | .name + " (primary: " + (.primary | to_string) + ", ready: " + (.ready | to_string) + ", namespace: " + .namespace + ")")
-    ' - <<<"${listing}" || return 1
+      (.targets[] | ('"${ROUTING_TARGET_LABEL}"') + " (ready: " + (.ready | to_string) + ", namespace: " + .namespace + ")")
+    ' - <<<"${ROUTING_MATCHED_ENV}" || return 1
   fi
-  unready="$(yq4 e -p=json '[.targets[] | select(.ready == false) | .name] | join(", ")' - <<<"${listing}")" || return 1
+  unready="$(yq4 e -p=json -r '.targets[] | select(.ready == false) | .name' - <<<"${ROUTING_MATCHED_ENV}")" || return 1
   if [ -n "${unready}" ]; then
-    _resolver_log "Environment has unready targets: ${unready}."
+    while IFS= read -r name; do
+      routing_log_unready_target "${name}" || return 1
+    done <<<"${unready}"
     return 1
   fi
 }
 
 routing_select_target() {
-  local requested="${1}" names choices index fields
+  local requested="${1}" count names choices index fields
   local -a target_names values
-  names="$(yq4 e -r ".envs[${RESOLVER_SELECTED}].targets[].name" "${RESOLVER_CONFIG_FILE}")" || return 1
+  names="$(yq4 e -p=json -r '.targets[].name' - <<<"${ROUTING_MATCHED_ENV}")" || return 1
   mapfile -t target_names <<<"${names}"
-  printf -v choices '%s, ' "${target_names[@]}"
-  choices="${choices%, }"
+  count="${#target_names[@]}"
+  printf -v names '%s, ' "${target_names[@]}"
+  names="${names%, }"
+  choices="${target_names[0]} (primary)${names#"${target_names[0]}"}"
   if [ -z "${requested}" ]; then
-    if [ "${#target_names[@]}" -gt 1 ]; then
-      printf '%s\n' "${choices}"
+    if [ "${count}" -gt 1 ]; then
+      _resolver_log "Environment '${ROUTING_ENV_NAME}' runs on ${count} clusters: ${choices}."
+      _resolver_log "This job selects none, so no cluster is configured. Build and test steps continue."
+      _resolver_log "To deploy, set SPARK_K8S_TARGET to one of these clusters in the deploy job."
+      printf '%s\n' "${names}"
+      if [ "${ROUTING_INCLUDE_ENVIRONMENT:-0}" = 1 ]; then
+        printf '%s\n' "${ROUTING_ENV_NAME}"
+      fi
       return 5
     fi
     requested="${target_names[0]}"
@@ -234,24 +260,25 @@ routing_select_target() {
     fi
   done
   if [ "${target_names[index]}" != "${requested}" ]; then
-    _resolver_log "Unknown cluster '${requested}'. Choose one of: ${choices}."
+    _resolver_log "Cluster '${requested}' is not part of environment '${ROUTING_ENV_NAME}'."
+    _resolver_log "Set SPARK_K8S_TARGET to one of: ${choices}."
     return 1
   fi
-  if ! fields="$(yq4 e -e -r "
-    .envs[${RESOLVER_SELECTED}].targets[${index}] | select(.ready) |
-    [.name, .project_id, .location, .namespace, .dns_endpoint, .use_dns_endpoint] | .[]
-  " "${RESOLVER_CONFIG_FILE}" 2>/dev/null)"; then
-    _resolver_log "Cluster '${requested}' is not ready."
-    return 1
-  fi
+  fields="$(yq4 e -p=json -r "
+    .targets[${index}] | [.ready, .name, .project_id, .location, .namespace, .dns_endpoint, .use_dns_endpoint] | .[]
+  " - <<<"${ROUTING_MATCHED_ENV}")" || return 1
   mapfile -t values <<<"${fields}"
-  ROUTING_TARGET_NAME="${values[0]}"
-  ROUTING_TARGET_PROJECT="${values[1]}"
-  ROUTING_TARGET_LOCATION="${values[2]}"
-  ROUTING_TARGET_NAMESPACE="${values[3]}"
-  ROUTING_TARGET_DNS_ENDPOINT="${values[4]}"
+  if [ "${values[0]}" != true ]; then
+    routing_log_unready_target "${requested}"
+    return 1
+  fi
+  ROUTING_TARGET_NAME="${values[1]}"
+  ROUTING_TARGET_PROJECT="${values[2]}"
+  ROUTING_TARGET_LOCATION="${values[3]}"
+  ROUTING_TARGET_NAMESPACE="${values[4]}"
+  ROUTING_TARGET_DNS_ENDPOINT="${values[5]}"
   ROUTING_TARGET_DNS_FLAG=0
-  if [ "${values[5]}" = true ]; then
+  if [ "${values[6]}" = true ]; then
     ROUTING_TARGET_DNS_FLAG=1
   fi
 }

@@ -5,7 +5,7 @@ TEST_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -P "${TEST_DIR}/../.." && pwd)"
 SCRIPTS="${ROOT_DIR}/scripts"
 unset SPARK_K8S_DEFER_KUBECONFIG SPARK_K8S_TARGET SPARK_K8S_ROUTING_V2_CHECKED \
-  SPARK_K8S_AVAILABLE_TARGETS SPARK_K8S_KUBECONFIG_READY
+  SPARK_K8S_AVAILABLE_TARGETS SPARK_K8S_ROUTING_ENV SPARK_K8S_KUBECONFIG_READY
 WORK="$(mktemp -d)" || exit 1
 mkdir "${WORK}/shell-only" "${WORK}/no-parser" "${WORK}/broken-parser" "${WORK}/broken-text" "${WORK}/.kube" "${WORK}/kubeconfigs"
 cleanup() {
@@ -38,6 +38,31 @@ report() {
     printf '        %s\n' "$@"
   fi
 }
+
+message_at_end() {
+  [[ "${1}" == "${2}" || "${1}" == *$'\n'"${2}" ]]
+}
+
+MACHINE_TARGETS='example-west1, example-west2, example-west3'
+TARGET_CHOICES='example-west1 (primary), example-west2, example-west3'
+SETUP_MESSAGE="$(cat <<EOF
+Environment 'prod' runs on 3 clusters: ${TARGET_CHOICES}.
+This job selects none, so no cluster is configured. Build and test steps continue.
+To deploy, set SPARK_K8S_TARGET to one of these clusters in the deploy job.
+EOF
+)"
+MUTATION_MESSAGE="$(cat <<EOF
+This job needs a cluster, but environment 'prod' runs on 3 clusters and none is selected.
+Set SPARK_K8S_TARGET to one of: ${TARGET_CHOICES}.
+See https://github.com/sparkfabrik/spark-k8s-deployer/blob/master/docs/multi-cluster.md
+EOF
+)"
+FALLBACK_MESSAGE="$(cat <<'EOF'
+This job needs a cluster, but none is selected.
+Run shared cluster setup with a compatible deployer image and set SPARK_K8S_TARGET to the cluster name.
+See https://github.com/sparkfabrik/spark-k8s-deployer/blob/master/docs/multi-cluster.md
+EOF
+)"
 
 DIGEST="sha256:$(printf '%064d' 1)"
 MARKER="${WORK}/marker"
@@ -88,10 +113,10 @@ assert_resolution() {
     report "${description}" "expected exit ${expected}, got ${rc}" "$(cat "${WORK}/errors")" "${output}"
   elif [ "${rc}" -eq 0 ] || [ -n "${8:-}" ]; then
     if jq -es "length == 1 and (.[0] | ${check})" <<<"${output}" >/dev/null &&
-      { [ -z "${8:-}" ] || grep -Eq -- "${8}" "${WORK}/errors"; }; then
+      { [ -z "${8:-}" ] || message_at_end "$(cat "${WORK}/errors")" "${8}"; }; then
       report "${description}"
     else
-      report "${description}" "unexpected JSON: ${output}"
+      report "${description}" "unexpected output" "${output}" "$(cat "${WORK}/errors")"
     fi
   elif [ -n "${output}" ] || ! grep -Eq -- "${check}" "${WORK}/errors"; then
     report "${description}" "expected no stdout and stderr matching ${check}" "$(cat "${WORK}/errors")" "${output}"
@@ -101,7 +126,7 @@ assert_resolution() {
 }
 
 run_resolver_cases() {
-  local pending tie
+  local pending tie pending_message
   pending="$(jq -c '(.routing.envs[1].targets[] | select(.primary == false)) |=
     (.ready = false | .project_id = "" | .location = "" | .dns_endpoint = "")' "${CONFIG}")"
   assert_resolution "three targets, primary first and secondaries in declared order" 0 \
@@ -171,9 +196,16 @@ run_resolver_cases() {
   assert_resolution "two defaults fail" 1 'schema|at most one default' \
     "$(jq -c '.routing.envs[0].default = true' "${CONFIG}")" "${MARKER}" main
 
+  pending_message="$(cat <<'EOF'
+Cluster 'example-west2' of environment 'prod' is not ready yet.
+Retry once it is published as ready, or deploy to another cluster: example-west1 (primary).
+Cluster 'example-west3' of environment 'prod' is not ready yet.
+Retry once it is published as ready, or deploy to another cluster: example-west1 (primary).
+EOF
+)"
   assert_resolution "the winning unready environment names all unready targets and blocks fallback" 1 \
     '.env == "prod" and ([.targets[] | select(.ready | not) | .name] == ["example-west2", "example-west3"])' \
-    "${pending}" "${MARKER}" main '' 'has unready targets: example-west2, example-west3'
+    "${pending}" "${MARKER}" main '' "${pending_message}"
 
   assert_resolution "an unready sibling environment does not block the matched environment" 0 '.env == "dev"' \
     "${pending}" "${MARKER}" feature/one
@@ -267,6 +299,11 @@ done
 export PATH="${WORK}:${PATH}"
 
 assert_no_kube() {
+  local exact=0
+  if [ "${1}" = --message ]; then
+    exact=1
+    shift
+  fi
   local description="${1}" expected="${2}" diagnostic="${3}"
   shift 3
   local output rc
@@ -274,7 +311,15 @@ assert_no_kube() {
   output="$("$@" 2>"${WORK}/errors")"
   rc=$?
   if [ "${rc}" -eq "${expected}" ] && [ -z "${output}" ] && [ ! -s "${ROUTING_TEST_CALLS}" ] &&
-    { if [ -n "${diagnostic}" ]; then grep -Eq -- "${diagnostic}" "${WORK}/errors"; else [ ! -s "${WORK}/errors" ]; fi; }; then
+    {
+      if [ "${exact}" = 1 ]; then
+        message_at_end "$(cat "${WORK}/errors")" "${diagnostic}"
+      elif [ -n "${diagnostic}" ]; then
+        grep -Eq -- "${diagnostic}" "${WORK}/errors"
+      else
+        [ ! -s "${WORK}/errors" ]
+      fi
+    }; then
     report "${description}"
   else
     report "${description}" "exit ${rc}, expected ${expected}" "${output}" "$(cat "${WORK}/errors" "${ROUTING_TEST_CALLS}")"
@@ -306,22 +351,41 @@ kubeconfig_body="$(yq4 '.[".gke-kubeconfig"].before_script[]' "${ROOT_DIR}/templ
 # shellcheck disable=SC2016
 if setup_output="$(SPARK_K8S_CONFIG="${MARKER}" SPARK_GEN_CONFIG_JSON="${CONFIG}" SPARK_K8S_TARGET='' \
   CI_COMMIT_BRANCH=main CI_COMMIT_TAG='' K8S_CLUSTER_NAME=example-old GCP_PROJECT_ID=example-project \
-  sh -ec "${setup_body}"'
+  MACHINE_TARGETS="${MACHINE_TARGETS}" sh -ec "${setup_body}"'
     test "$SPARK_K8S_CLUSTER_RESOLVED" = marker
     test -z "${K8S_CLUSTER_NAME:-}${GCP_PROJECT_ID:-}"
-    test "$SPARK_K8S_AVAILABLE_TARGETS" = "example-west2, example-west1, example-west3"
-  ' 2>&1)" && [ ! -s "${ROUTING_TEST_CALLS}" ]; then
+    test "$SPARK_K8S_AVAILABLE_TARGETS" = "$MACHINE_TARGETS"
+    test "$SPARK_K8S_ROUTING_ENV" = prod
+  ' 2>"${WORK}/errors")" && [ -z "${setup_output}" ] && [ ! -s "${ROUTING_TEST_CALLS}" ] &&
+  message_at_end "$(cat "${WORK}/errors")" "${SETUP_MESSAGE}"; then
   report "shared POSIX setup clears stale cluster values and continues with marker state"
 else
-  report "shared POSIX setup" "${setup_output}" "$(cat "${ROUTING_TEST_CALLS}")"
+  report "shared POSIX setup" "${setup_output}" "$(cat "${WORK}/errors" "${ROUTING_TEST_CALLS}")"
 fi
 
-assert_no_kube "the shared legacy guard refuses marker state" 1 'Routing v2 marker' \
+cat >"${WORK}/old-resolver" <<'EOF'
+#!/bin/sh
+printf '%s\n' 'example-west2, example-west1, example-west3'
+exit 5
+EOF
+chmod +x "${WORK}/old-resolver"
+old_setup_body="${setup_body//"${SCRIPTS}/resolve-cluster"/"${WORK}/old-resolver"}"
+# shellcheck disable=SC2016
+assert_no_kube --message "shared setup with an older resolver keeps the machine list and uses the guard fallback" \
+  1 "${FALLBACK_MESSAGE}" env SPARK_K8S_CONFIG="${MARKER}" SPARK_K8S_ROUTING_ENV=stale \
+  sh -ec '{'$'\n'"${old_setup_body}"'
+    test "$SPARK_K8S_CLUSTER_RESOLVED" = marker
+    test "$SPARK_K8S_AVAILABLE_TARGETS" = "example-west2, example-west1, example-west3"
+    test -z "$SPARK_K8S_ROUTING_ENV"
+  } >/dev/null
+  '"${require_body}"
+
+assert_no_kube --message "the shared legacy guard refuses marker state" 1 "${FALLBACK_MESSAGE}" \
   env SPARK_K8S_CLUSTER_RESOLVED=marker sh -ec "${require_body}"$'\nhelm upgrade --install example'
-assert_no_kube "the shared legacy guard refuses a raw marker despite resolved state" 1 'Routing v2 marker' \
+assert_no_kube --message "the shared legacy guard refuses a raw marker despite resolved state" 1 "${FALLBACK_MESSAGE}" \
   env PATH="${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${MARKER}" \
   sh -ec "${require_body}"$'\nhelm upgrade --install example'
-assert_no_kube "the shared legacy guard parses a multiline marker despite resolved state" 1 'Routing v2 marker' \
+assert_no_kube --message "the shared legacy guard parses a multiline marker despite resolved state" 1 "${FALLBACK_MESSAGE}" \
   env SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${WORK}/multiline-marker" \
   sh -ec "${require_body}"$'\nhelm upgrade --install example'
 assert_no_kube "the shared legacy guard ignores marker-like text in an indented v1 ref without yq4" 0 '' \
@@ -334,11 +398,14 @@ assert_no_kube "the shared legacy guard fails when the text check cannot classif
   env PATH="${WORK}/broken-text:${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${MARKER}" \
   sh -ec "${require_body}"$'\nhelm upgrade --install example'
 for entry in deploy helm-init destroy kubectl; do
-  assert_no_kube "${entry} refuses marker state before any Kubernetes command" 1 'Routing v2 marker' \
+  assert_no_kube --message "${entry} refuses marker state before any Kubernetes command" 1 "${FALLBACK_MESSAGE}" \
     env SPARK_K8S_CLUSTER_RESOLVED=marker SPARK_K8S_CONFIG='' bash "${SCRIPTS}/${entry}"
-  assert_no_kube "${entry} also detects a marker when shared setup was bypassed" 1 'Routing v2 marker' \
+  assert_no_kube --message "${entry} lists the available targets before any Kubernetes command" 1 "${MUTATION_MESSAGE}" \
+    env SPARK_K8S_CLUSTER_RESOLVED=marker SPARK_K8S_ROUTING_ENV=prod SPARK_K8S_AVAILABLE_TARGETS="${MACHINE_TARGETS}" \
+    bash "${SCRIPTS}/${entry}"
+  assert_no_kube --message "${entry} also detects a marker when shared setup was bypassed" 1 "${FALLBACK_MESSAGE}" \
     env SPARK_K8S_CLUSTER_RESOLVED='' SPARK_K8S_CONFIG="${MARKER}" bash "${SCRIPTS}/${entry}"
-  assert_no_kube "${entry} detects a quoted incomplete marker without yq4 and with resolved state" 1 'Routing v2 marker' \
+  assert_no_kube --message "${entry} detects a quoted incomplete marker without yq4 and with resolved state" 1 "${FALLBACK_MESSAGE}" \
     env PATH="${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${WORK}/quoted-marker" bash "${SCRIPTS}/${entry}"
   assert_no_kube "${entry} refuses input when yq4 fails" 1 'Unable to check SPARK_K8S_CONFIG' \
     env PATH="${WORK}/broken-parser:${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 \
@@ -350,7 +417,8 @@ done
 
 : >"${ROUTING_TEST_CALLS}"
 if setup_output="$(SPARK_K8S_CLUSTER_RESOLVED=marker K8S_CLUSTER_NAME=example-old bash -ec "${kubeconfig_body}" 2>&1)" &&
-  [ ! -s "${ROUTING_TEST_CALLS}" ]; then
+  [ ! -s "${ROUTING_TEST_CALLS}" ] &&
+  grep -qxF "GKE kubeconfig generation skipped because no cluster is selected." <<<"${setup_output}"; then
   report "shared GKE setup skips marker state with stale cluster variables"
 else
   report "shared GKE setup" "${setup_output}" "$(cat "${ROUTING_TEST_CALLS}")"
@@ -418,7 +486,7 @@ assert_job_marker() {
   : >"${ROUTING_TEST_CALLS}"
   output="$(run_job "$@" 1 2>&1)"
   rc=$?
-  if [ "${rc}" -eq 1 ] && [ ! -s "${ROUTING_TEST_CALLS}" ] && grep -qF "${diagnostic}" <<<"${output}"; then
+  if [ "${rc}" -eq 1 ] && [ ! -s "${ROUTING_TEST_CALLS}" ] && message_at_end "${output}" "${diagnostic}"; then
     report "${description}"
   else
     report "${description}" "expected exit 1 before authentication or Kubernetes calls, got ${rc}" \
@@ -436,15 +504,17 @@ for job in stop-environment rollback-release; do
   missing_parser="${job_body//\/scripts\/resolve-cluster/${SCRIPTS}/resolve-cluster}"
   overridden="SPARK_K8S_CLUSTER_RESOLVED=1"$'\n'"${kubeconfig_body}"$'\n'"${job_script}"
 
-  assert_job_marker "${job} rejects the marker before WIF with no resolver" 'Routing v2 marker detected' \
+  SPARK_GEN_CONFIG_JSON="${CONFIG}" assert_job_marker "${job} lists the available targets before WIF" "${MUTATION_MESSAGE}" \
+    "${PATH}" "${MARKER}" "${missing_parser}"
+  assert_job_marker "${job} rejects the marker before WIF with no resolver" "${FALLBACK_MESSAGE}" \
     "${PATH}" "${MARKER}" "${missing_resolver}"
-  assert_job_marker "${job} rejects the marker before WIF with no parser" 'Routing v2 marker detected' \
+  assert_job_marker "${job} rejects the marker before WIF with no parser" "${FALLBACK_MESSAGE}" \
     "${WORK}/no-parser" "${WORK}/quoted-marker" "${missing_parser}"
-  assert_job_marker "${job} rejects input before WIF with a broken parser and no resolver" 'Unable to check SPARK_K8S_CONFIG' \
+  assert_job_marker "${job} rejects input before WIF with a broken parser and no resolver" 'Unable to check SPARK_K8S_CONFIG for a routing v2 marker.' \
     "${WORK}/broken-parser:${WORK}/no-parser" "${MARKER}" "${missing_resolver}"
-  assert_job_marker "${job} fails cluster resolution before WIF with a broken parser" 'Cluster resolution failed' \
+  assert_job_marker "${job} fails cluster resolution before WIF with a broken parser" 'Cluster resolution failed.' \
     "${WORK}/broken-parser:${WORK}/no-parser" "${MARKER}" "${missing_parser}"
-  assert_job_marker "${job} rejects the raw marker with overridden setup and resolved state" 'Routing v2 marker detected' \
+  assert_job_marker "${job} rejects the raw marker with overridden setup and resolved state" "${FALLBACK_MESSAGE}" \
     "${WORK}/no-parser" "$(cat "${WORK}/flow-marker")" "${overridden}"
 
   : >"${ROUTING_TEST_CALLS}"
@@ -464,13 +534,28 @@ PENDING="$(jq -c '.routing.envs[1].targets[0].ready = false' "${CONFIG}")"
 V2_ENV=(env SPARK_GEN_CONFIG_JSON="${CONFIG}" SPARK_K8S_CONFIG="${MARKER}" CI_COMMIT_BRANCH=main CI_COMMIT_TAG='')
 V1_ENV=(env SPARK_K8S_CONFIG="${LEGACY_CONFIG}" CI_COMMIT_BRANCH=main CI_COMMIT_TAG='')
 
-assert_no_kube "v2 selector rejects a cluster outside the matched environment" 1 'Unknown cluster.*example-west2, example-west1, example-west3' \
+REORDERED="$(jq -c '.routing.envs[1].targets |= reverse' "${CONFIG}")"
+output="$("${V2_ENV[@]}" SPARK_GEN_CONFIG_JSON="${REORDERED}" "${SCRIPTS}/resolve-cluster" 2>"${WORK}/errors")"
+rc=$?
+if [ "${rc}" -eq 5 ] &&
+  printf '%s' "${output}" | jq -eRs 'split(", ") == ["example-west1", "example-west3", "example-west2"]' >/dev/null; then
+  report "exit 5 stdout is a parseable list of names in primary-first configured order"
+else
+  report "exit 5 machine list" "exit ${rc}" "${output}" "$(cat "${WORK}/errors")"
+fi
+
+assert_no_kube --message "v2 selector rejects a cluster outside the matched environment" 1 \
+  "Cluster 'example-west4' is not part of environment 'prod'."$'\n'"Set SPARK_K8S_TARGET to one of: ${TARGET_CHOICES}." \
   "${V2_ENV[@]}" SPARK_K8S_TARGET=example-west4 "${SCRIPTS}/resolve-cluster"
-assert_no_kube "v2 selector treats * as a literal unknown target name" 1 "Unknown cluster '\\*'. Choose one of: example-west2, example-west1, example-west3" \
+assert_no_kube --message "v2 selector treats * as a literal unknown target name" 1 \
+  "Cluster '*' is not part of environment 'prod'."$'\n'"Set SPARK_K8S_TARGET to one of: ${TARGET_CHOICES}." \
   "${V2_ENV[@]}" SPARK_K8S_TARGET='*' "${SCRIPTS}/resolve-cluster"
-assert_no_kube "v2 selector rejects an unready cluster" 1 "Cluster 'example-west2' is not ready" \
+PENDING_MESSAGE="Cluster 'example-west2' of environment 'prod' is not ready yet."$'\n'\
+"Retry once it is published as ready, or deploy to another cluster: example-west1 (primary), example-west3."
+assert_no_kube --message "v2 selector rejects an unready cluster" 1 "${PENDING_MESSAGE}" \
   "${V2_ENV[@]}" SPARK_GEN_CONFIG_JSON="${PENDING}" SPARK_K8S_TARGET=example-west2 "${SCRIPTS}/resolve-cluster"
-assert_no_kube "automatic selection rejects an unready sole target" 1 "Cluster 'example-west1' is not ready" \
+assert_no_kube --message "automatic selection rejects an unready sole target" 1 \
+  "Cluster 'example-west1' of environment 'dev' is not ready yet."$'\n'"No cluster of this environment is ready yet." \
   "${V2_ENV[@]}" SPARK_GEN_CONFIG_JSON="$(jq -c '.routing.envs[0].targets[0].ready = false' "${CONFIG}")" \
   CI_COMMIT_BRANCH=feature/one "${SCRIPTS}/resolve-cluster"
 assert_no_kube "resolve-cluster rejects a stale routing digest" 1 'digest does not match' \
@@ -501,7 +586,7 @@ fi
 output="$("${V2_ENV[@]}" sh -ec "${setup_body}"$'\n'"${require_body}"$'\nhelm upgrade --install example' 2>&1)"
 rc=$?
 if [ "${rc}" -eq 1 ] && [ ! -s "${ROUTING_TEST_CALLS}" ] &&
-  grep -qF 'set SPARK_K8S_TARGET to one of: example-west2, example-west1, example-west3' <<<"${output}"; then
+  message_at_end "${output}" "${MUTATION_MESSAGE}"; then
   report "the mutation guard lists the targets of an ambiguous environment"
 else
   report "the mutation guard lists targets" "${output}" "$(cat "${ROUTING_TEST_CALLS}")"
@@ -567,21 +652,29 @@ else
 fi
 
 assert_no_kube "list-targets rejects extra arguments" 1 'Usage:' "${SCRIPTS}/list-targets" --json extra
-if output="$("${V2_ENV[@]}" "${SCRIPTS}/list-targets")" &&
-  grep -qxF 'Environment: prod' <<<"${output}" &&
-  grep -qxF 'example-west2 (primary: false, ready: true, namespace: example-prod)' <<<"${output}"; then
-  report "list-targets prints a human-readable listing by default"
+expected_listing="$(cat <<'EOF'
+Environment: prod
+example-west1 (primary) (ready: true, namespace: example-prod)
+example-west3 (ready: true, namespace: example-prod)
+example-west2 (ready: true, namespace: example-prod)
+EOF
+)"
+if output="$("${V2_ENV[@]}" SPARK_GEN_CONFIG_JSON="${REORDERED}" "${SCRIPTS}/list-targets")" &&
+  [ "${output}" = "${expected_listing}" ]; then
+  report "list-targets marks the primary followed by other clusters in configured order"
 else
   report "human-readable listing" "${output}"
 fi
 
 assert_no_kube "use-target requires a name" 1 'Usage:' "${SCRIPTS}/use-target"
 assert_no_kube "use-target rejects extra arguments" 1 'Usage:' "${SCRIPTS}/use-target" example-west1 example-west2
-assert_no_kube "use-target rejects unknown names before credentials" 1 'Unknown cluster.*example-west2, example-west1, example-west3' \
+assert_no_kube --message "use-target rejects unknown names before credentials" 1 \
+  "Cluster 'example-west4' is not part of environment 'prod'."$'\n'"Set SPARK_K8S_TARGET to one of: ${TARGET_CHOICES}." \
   "${V2_ENV[@]}" "${SCRIPTS}/use-target" example-west4
-assert_no_kube "use-target rejects a glob before credentials" 1 "Unknown cluster 'example-west\\*'. Choose one of: example-west2, example-west1, example-west3" \
+assert_no_kube --message "use-target rejects a glob before credentials" 1 \
+  "Cluster 'example-west*' is not part of environment 'prod'."$'\n'"Set SPARK_K8S_TARGET to one of: ${TARGET_CHOICES}." \
   "${V2_ENV[@]}" "${SCRIPTS}/use-target" 'example-west*'
-assert_no_kube "use-target refuses an unready cluster before credentials" 1 "Cluster 'example-west2' is not ready" \
+assert_no_kube --message "use-target refuses an unready cluster before credentials" 1 "${PENDING_MESSAGE}" \
   "${V2_ENV[@]}" SPARK_GEN_CONFIG_JSON="${PENDING}" "${SCRIPTS}/use-target" example-west2
 assert_no_kube "use-target rejects an unclaimed ref" 3 'no branch or tag' \
   "${V2_ENV[@]}" CI_COMMIT_BRANCH='' "${SCRIPTS}/use-target" example-west1
