@@ -1,6 +1,6 @@
 # Resolve at runtime which cluster owns the current git ref, so a consumer project
 # declares no cluster identity in its pipeline. The routing document arrives as the
-# File type CI/CD variable $SPARK_K8S_CONFIG and carries one of two shapes.
+# File type CI/CD variable $SPARK_K8S_CONFIG. Version 1 has two shapes.
 #
 # The environment shape, one entry per environment:
 #
@@ -55,6 +55,8 @@
 # variable a job still needs.
 # Unset $SPARK_K8S_CONFIG or a job image without the deployer scripts: skipped, no failure,
 # and the single-value K8S_* variables injected by the project are left untouched.
+# With a routing v2 marker, setup continues with SPARK_K8S_CLUSTER_RESOLVED=marker
+# and no cluster exports. Deploy jobs that support the marker use /scripts/resolve-targets.
 # Written for POSIX sh and without an EXIT trap (.gcp-wif relies on its own).
 #
 # Example:
@@ -120,6 +122,9 @@
           fi
         elif [ "${SPARK_K8S_RESOLVER_RC}" = "3" ]; then
           echo "No cluster owns the current ref, the cluster dependent steps will be skipped."
+        elif [ "${SPARK_K8S_RESOLVER_RC}" = "5" ]; then
+          SPARK_K8S_CLUSTER_RESOLVED=marker
+          echo "Routing v2 marker detected. Cluster selection is deferred to the deploy job."
         else
           echo "Cluster resolution failed."
           exit 1
@@ -133,11 +138,15 @@
         section_end "spark-k8s-cluster-resolver"
       fi
 
-# Guard for cluster dependent jobs: exit 0 when the resolver is active but no cluster owns
-# the ref (merge request pipelines). Job script only: in a global before_script it would end every job.
+# Guard for legacy cluster-dependent jobs. Fail on a routing v2 marker and skip
+# successfully when no cluster owns the ref. Use at the start of the job script.
 .spark-k8s-require-cluster:
   script:
     - |
+      if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = "marker" ]; then
+        echo "Routing v2 marker detected. This legacy job requires a single-target configuration." >&2
+        exit 1
+      fi
       if [ -n "${SPARK_K8S_CONFIG:-}" ] && [ "${SPARK_K8S_CLUSTER_RESOLVED:-0}" != "1" ]; then
         echo "No cluster owns the current ref, skipping this job."
         exit 0

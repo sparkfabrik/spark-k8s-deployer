@@ -6,6 +6,8 @@
 #   - ROLLBACK_RELEASE_NAME: the helm release name which you want to rollback
 #   - KUBE_NAMESPACE: in which namespace the release was installed
 #
+# A routing v2 marker fails the job before Helm runs.
+#
 # References .gitlab-helper-functions, .gcp-wif, .spark-k8s-cluster-resolver and
 # .gke-kubeconfig: all included by .gitlab-ci-template.yml, add them when including this alone.
 .helm-rollback-template:

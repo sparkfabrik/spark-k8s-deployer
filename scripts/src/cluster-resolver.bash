@@ -402,6 +402,19 @@ resolver_schema_file() {
   done
 }
 
+# Print the marker from a File variable or inline YAML. Digest validation belongs
+# to the v2 resolver. Legacy callers must refuse the marker even without a digest.
+resolver_read_marker() {
+  local config="${1}"
+  local query='select(tag == "!!map" and (.version | tag) == "!!int" and .version == 2 and .source == "SPARK_GEN_CONFIG_JSON") | {"digest": .digest}'
+
+  if [ -f "${config}" ]; then
+    yq4 e -e -o=json -I=0 "${query}" -- "${config}" 2>/dev/null
+  else
+    printf '%s\n' "${config}" | yq4 e -e -o=json -I=0 "${query}" - 2>/dev/null
+  fi
+}
+
 # Validate against the generator schema and fail on violation. A missing jv or schema
 # copy only warns: the structural checks still cover the dangerous cases.
 resolver_validate_schema() {
@@ -728,11 +741,13 @@ resolver_select_cluster() {
 # Select the environment claiming the ref on the environment shape, setting
 # RESOLVER_SELECTED. Every pattern of every environment is tried and the most
 # specific match wins, so the order of the list never changes the outcome. Returns 3
-# when nothing claims the ref, 1 on an invalid pattern or a tie of equal rank.
+# when nothing claims the ref and no default index is provided, 1 on an invalid
+# pattern or a tie of equal rank.
 resolver_select_env() {
   local file="${1}"
   local ref="${2}"
   local kind="${3}"
+  local default_index="${4:-}"
   local count index pattern rc rank order env
   local best_rank="" best_env="" best_pattern=""
   local tie_env="" tie_pattern=""
@@ -781,6 +796,11 @@ resolver_select_env() {
   done
 
   if [ -z "${RESOLVER_SELECTED}" ]; then
+    if [ -n "${default_index}" ]; then
+      RESOLVER_SELECTED="${default_index}"
+      _resolver_log "The ref '${ref}' is claimed by no environment, using the default one."
+      return 0
+    fi
     _resolver_log "The ref '${ref}' is claimed by no environment, there is nothing to deploy."
     return 3
   fi
@@ -796,7 +816,7 @@ resolver_select_env() {
 }
 
 # Resolve the cluster owning the current ref and print its export lines.
-# Returns 0 on selection, 3 when the pipeline has no ref, 1 on a configuration error.
+# Returns 0 on selection, 3 on no match, 5 for a routing v2 marker and 1 on error.
 resolve_cluster() {
   local file ref kind
 
@@ -814,6 +834,10 @@ resolve_cluster() {
     return 1
   fi
   file="${RESOLVER_CONFIG_FILE}"
+
+  if resolver_read_marker "${file}" >/dev/null; then
+    return 5
+  fi
 
   # Schema first, so the operator sees a JSON Pointer rather than the coarser message below.
   if ! resolver_validate_schema "${file}"; then

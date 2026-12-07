@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+
+# Print the selected routing v2 environment and its targets as JSON.
+# Exit 0 selected, 1 invalid or unready, 3 no matching ref, 4 no routing v2.
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -h "${SOURCE}" ]; do
+  DIR="$(cd -P "$(dirname "${SOURCE}")" && pwd)"
+  SOURCE="$(readlink "${SOURCE}")"
+  [[ "${SOURCE}" != /* ]] && SOURCE="${DIR}/${SOURCE}"
+done
+DEPLOY_ROOT_DIR="$(cd -P "$(dirname "${SOURCE}")" && pwd)"
+
+# shellcheck source=scripts/src/cluster-resolver.bash
+source "${DEPLOY_ROOT_DIR}/src/cluster-resolver.bash"
+# shellcheck source=scripts/src/routing-target.bash
+source "${DEPLOY_ROOT_DIR}/src/routing-target.bash"
+# shellcheck source=scripts/src/routing-v2.bash
+source "${DEPLOY_ROOT_DIR}/src/routing-v2.bash"
+
+RESOLVER_ENTRIES_KEY=envs
+trap 'if [ -n "${RESOLVER_TMP_CONFIG_DIR}" ]; then
+  rm -f -- "${RESOLVER_TMP_CONFIG_DIR}/cluster-config.yaml"
+  rmdir -- "${RESOLVER_TMP_CONFIG_DIR}"
+fi' EXIT
+
+resolve_targets

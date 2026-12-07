@@ -32,6 +32,21 @@ print_debug_sleep_help() {
   print-banner "END DEBUG SLEEP HELP"
 }
 
+require_legacy_cluster() {
+  if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = marker ] || {
+    [ -n "${SPARK_K8S_CONFIG:-}" ] && command -v yq4 >/dev/null 2>&1 &&
+      (
+        # A custom before_script may have skipped shared cluster resolution.
+        # shellcheck source=scripts/src/cluster-resolver.bash
+        source "${BASH_SOURCE[0]%/*}/cluster-resolver.bash"
+        resolver_read_marker "${SPARK_K8S_CONFIG}" >/dev/null
+      )
+  }; then
+    printf '%s\n' "Routing v2 marker detected. This legacy command requires a single-target configuration." >&2
+    return 1
+  fi
+}
+
 create_kubeconfig() {
   print-banner "CREATING KUBECONFIG"
   local KUBE_CONTEXT_NAME="${CI_ENVIRONMENT_SLUG}"
@@ -259,7 +274,7 @@ setup-gitlab-agent() {
 
   # The resolver owns the cluster choice. Needed besides DISABLE_GITLAB_AGENT=1 because
   # scripts/helm-init calls this again for jobs that override the whole before_script.
-  if [ -n "${SPARK_K8S_CONFIG:-}" ]; then
+  if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = marker ] || [ -n "${SPARK_K8S_CONFIG:-}" ]; then
     return
   fi
 

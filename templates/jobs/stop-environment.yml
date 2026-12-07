@@ -9,6 +9,7 @@
 # The job runs without a repository checkout (GIT_STRATEGY: empty), so a job
 # extending this template must not read repository files in a script or
 # before_script override.
+# A routing v2 marker fails the job before Helm runs.
 #
 # You also need to set the relative rule to add the stop job only to 
 # the desired branch, since we simply disable it for production 
