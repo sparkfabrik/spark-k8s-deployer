@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -eu
+
+tool="${0##*/}"
+printf '%s %s\n' "${tool}" "$*" >>"${ROUTING_TEST_CALLS}"
+failure="${ROUTING_TEST_FAILURE:-}"
+context=gke_example-project_europe-west1_example-west1
+
+case "${tool} $*" in
+  "gcloud container clusters get-credentials "*)
+    [ "${failure}" != credentials ] || exit 1
+    # gcloud must see a fresh file even if the destination already exists.
+    [ ! -e "${KUBECONFIG}" ] || exit 2
+    printf 'current-context: %s\n' "${context}" >"${KUBECONFIG}"
+    ;;
+  "kubectl config current-context")
+    [ "${failure}" != current-context ] || exit 1
+    printf '%s\n' "${context}"
+    ;;
+  'kubectl config view --minify -o jsonpath={.contexts[0].context.cluster}')
+    if [ "${failure}" = cluster ]; then
+      printf 'example-wrong-cluster\n'
+    else
+      printf '%s\n' "${context}"
+    fi
+    ;;
+  'kubectl config view --minify -o jsonpath={.clusters[0].cluster.server}')
+    if [ "${failure}" = dns ]; then
+      printf 'https://other.example.net\n'
+    else
+      printf 'https://gke-example.europe-west1.gke.goog\n'
+    fi
+    ;;
+  "kubectl get serviceaccount default --namespace=example-prod") [ "${failure}" != namespace ] ;;
+  "kubectl auth can-i get pods --namespace=example-prod") [ "${failure}" != auth ] ;;
+  "kubectl config set-context --current --namespace=example-prod")
+    [ "${failure}" != set-context ] || exit 1
+    printf 'namespace: example-prod\n' >>"${KUBECONFIG}"
+    ;;
+  *) exit 99 ;;
+esac
