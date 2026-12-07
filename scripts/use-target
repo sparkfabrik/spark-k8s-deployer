@@ -25,12 +25,13 @@ source "${DEPLOY_ROOT_DIR}/src/routing-target.bash"
 # shellcheck source=scripts/src/routing-v2.bash
 source "${DEPLOY_ROOT_DIR}/src/routing-v2.bash"
 
+kubeconfig_dir=""
 cleanup() {
   if [ -n "${RESOLVER_TMP_CONFIG_DIR}" ]; then
     rm -f -- "${RESOLVER_TMP_CONFIG_DIR}/cluster-config.yaml"
     rmdir -- "${RESOLVER_TMP_CONFIG_DIR}"
   fi
-  if [ -n "${kubeconfig_dir:-}" ]; then
+  if [ -n "${kubeconfig_dir}" ]; then
     rm -f -- "${kubeconfig_dir}/config"
     rmdir -- "${kubeconfig_dir}"
   fi
@@ -87,3 +88,4 @@ routing_emit_selected_target
 _resolver_emit_export KUBECONFIG "${KUBECONFIG}"
 _resolver_emit_export SPARK_K8S_CLUSTER_RESOLVED 1
 _resolver_emit_export SPARK_K8S_ROUTING_V2_CHECKED 1
+_resolver_emit_export SPARK_K8S_KUBECONFIG_READY 1

@@ -4,7 +4,8 @@ set -uo pipefail
 TEST_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -P "${TEST_DIR}/../.." && pwd)"
 SCRIPTS="${ROOT_DIR}/scripts"
-unset SPARK_K8S_DEFER_KUBECONFIG SPARK_K8S_TARGET SPARK_K8S_ROUTING_V2_CHECKED SPARK_K8S_AVAILABLE_TARGETS
+unset SPARK_K8S_DEFER_KUBECONFIG SPARK_K8S_TARGET SPARK_K8S_ROUTING_V2_CHECKED \
+  SPARK_K8S_AVAILABLE_TARGETS SPARK_K8S_KUBECONFIG_READY
 WORK="$(mktemp -d)" || exit 1
 mkdir "${WORK}/shell-only" "${WORK}/no-parser" "${WORK}/broken-parser" "${WORK}/broken-text" "${WORK}/.kube" "${WORK}/kubeconfigs"
 cleanup() {
@@ -465,6 +466,8 @@ V1_ENV=(env SPARK_K8S_CONFIG="${LEGACY_CONFIG}" CI_COMMIT_BRANCH=main CI_COMMIT_
 
 assert_no_kube "v2 selector rejects a cluster outside the matched environment" 1 'Unknown cluster.*example-west2, example-west1, example-west3' \
   "${V2_ENV[@]}" SPARK_K8S_TARGET=example-west4 "${SCRIPTS}/resolve-cluster"
+assert_no_kube "v2 selector treats * as a literal unknown target name" 1 "Unknown cluster '\\*'. Choose one of: example-west2, example-west1, example-west3" \
+  "${V2_ENV[@]}" SPARK_K8S_TARGET='*' "${SCRIPTS}/resolve-cluster"
 assert_no_kube "v2 selector rejects an unready cluster" 1 "Cluster 'example-west2' is not ready" \
   "${V2_ENV[@]}" SPARK_GEN_CONFIG_JSON="${PENDING}" SPARK_K8S_TARGET=example-west2 "${SCRIPTS}/resolve-cluster"
 assert_no_kube "automatic selection rejects an unready sole target" 1 "Cluster 'example-west1' is not ready" \
@@ -517,11 +520,41 @@ else
   report "shared setup skips an unclaimed v2 ref" "${output}" "$(cat "${ROUTING_TEST_CALLS}")"
 fi
 
+awk '/^```yaml$/ { snippet = 1; next } snippet && /^```$/ { exit } snippet { print }' \
+  "${ROOT_DIR}/docs/multi-cluster.md" >"${WORK}/docs-pipeline.yml"
+doc_script="$(render_job_steps "${WORK}/docs-pipeline.yml" script)" || exit 1
+: >"${ROUTING_TEST_CALLS}"
+if output="$("${V2_ENV[@]}" CI_COMMIT_BRANCH='' CI_COMMIT_TAG='' KUBECONFIG="${WORK}/inherited.kubeconfig" \
+  bash -ec "${setup_body}"$'\n'"${kubeconfig_body}"$'\n'"${doc_script}" 2>&1)" &&
+  [ ! -s "${ROUTING_TEST_CALLS}" ] && grep -qF 'skipping this job' <<<"${output}"; then
+  report "the documented deploy job skips Helm on an unclaimed ref"
+else
+  report "the documented deploy job skips Helm on an unclaimed ref" "${output}" "$(cat "${ROUTING_TEST_CALLS}")"
+fi
+
+: >"${ROUTING_TEST_CALLS}"
+output="$("${V2_ENV[@]}" SPARK_K8S_TARGET=example-west1 SPARK_K8S_DEFER_KUBECONFIG=1 \
+  SPARK_K8S_KUBECONFIG_READY=1 KUBECONFIG="${WORK}/inherited.kubeconfig" \
+  bash -ec "${setup_body}"$'\n'"${kubeconfig_body}"$'\n'"${require_body}"$'\nhelm upgrade --install example' 2>&1)"
+rc=$?
+if [ "${rc}" -eq 1 ] && [ ! -s "${ROUTING_TEST_CALLS}" ] &&
+  grep -qF 'SPARK_K8S_DEFER_KUBECONFIG=1' <<<"${output}" &&
+  grep -qF 'No kubeconfig was set up for the routing v2 target.' <<<"${output}"; then
+  report "the mutation guard rejects a selected target when GKE setup is deferred"
+else
+  report "the mutation guard rejects deferred GKE setup" "${output}" "$(cat "${ROUTING_TEST_CALLS}")"
+fi
+
+assert_no_kube "the kubectl wrapper rejects a selected target without kubeconfig setup" 1 'No kubeconfig was set up' \
+  "${V2_ENV[@]}" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_ROUTING_V2_CHECKED=1 \
+  KUBECONFIG="${WORK}/inherited.kubeconfig" bash "${SCRIPTS}/kubectl" config current-context
+
 : >"${ROUTING_TEST_CALLS}"
 # shellcheck disable=SC2016
 if output="$("${V2_ENV[@]}" SPARK_K8S_TARGET=example-west1 SPARK_GEN_CONFIG_JSON="${PENDING}" \
   KUBECONFIG="${WORK}/selected.kubeconfig" bash -ec "${setup_body}"$'\n'"${kubeconfig_body}"$'\n'"${require_body}"'
     test "$SPARK_K8S_CLUSTER_RESOLVED" = 1
+    test "$SPARK_K8S_KUBECONFIG_READY" = 1
     test "$DISABLE_GITLAB_AGENT" = 1
     test "$SPARK_K8S_CLUSTER_DNS_ENDPOINT" = gke-example.europe-west1.gke.goog
   ' 2>&1)" &&
@@ -546,16 +579,23 @@ assert_no_kube "use-target requires a name" 1 'Usage:' "${SCRIPTS}/use-target"
 assert_no_kube "use-target rejects extra arguments" 1 'Usage:' "${SCRIPTS}/use-target" example-west1 example-west2
 assert_no_kube "use-target rejects unknown names before credentials" 1 'Unknown cluster.*example-west2, example-west1, example-west3' \
   "${V2_ENV[@]}" "${SCRIPTS}/use-target" example-west4
+assert_no_kube "use-target rejects a glob before credentials" 1 "Unknown cluster 'example-west\\*'. Choose one of: example-west2, example-west1, example-west3" \
+  "${V2_ENV[@]}" "${SCRIPTS}/use-target" 'example-west*'
 assert_no_kube "use-target refuses an unready cluster before credentials" 1 "Cluster 'example-west2' is not ready" \
   "${V2_ENV[@]}" SPARK_GEN_CONFIG_JSON="${PENDING}" "${SCRIPTS}/use-target" example-west2
 assert_no_kube "use-target rejects an unclaimed ref" 3 'no branch or tag' \
   "${V2_ENV[@]}" CI_COMMIT_BRANCH='' "${SCRIPTS}/use-target" example-west1
-assert_no_kube "use-target requires routing" 4 'No routing v2 section' \
-  "${V1_ENV[@]}" SPARK_GEN_CONFIG_JSON='' "${SCRIPTS}/use-target" example-prod
-
 INHERITED="${WORK}/original config"
 printf 'original\n' >"${INHERITED}"
 printf 'default\n' >"${WORK}/.kube/config"
+assert_no_kube "use-target requires routing" 4 'No routing v2 section' \
+  "${V1_ENV[@]}" SPARK_GEN_CONFIG_JSON='' HOME="${WORK}" kubeconfig_dir="${WORK}/.kube" \
+  "${SCRIPTS}/use-target" example-prod
+if [ -f "${WORK}/.kube/config" ] && [ "$(cat "${WORK}/.kube/config")" = default ]; then
+  report "use-target leaves an inherited kubeconfig directory alone on early failure"
+else
+  report "use-target leaves an inherited kubeconfig directory alone on early failure" "inherited config was removed or changed"
+fi
 : >"${ROUTING_TEST_CALLS}"
 # shellcheck disable=SC2016
 if output="$("${V2_ENV[@]}" \
@@ -581,12 +621,14 @@ if output="$("${V2_ENV[@]}" \
     test -z "$SPARK_K8S_CLUSTER_DNS_ENDPOINT"
     test "$DISABLE_GITLAB_AGENT" = 1
     test "$SPARK_K8S_CLUSTER_RESOLVED" = 1
+    test "$SPARK_K8S_KUBECONFIG_READY" = 1
     test "$KUBE_NAMESPACE" = example-secondary
     test "$(stat -c "%a" "$KUBECONFIG")" = 600
     grep -qxF "current-context: gke_example-project_europe-west2_example-west2" "$KUBECONFIG"
     grep -qxF "namespace: example-secondary" "$KUBECONFIG"
     grep -qxF "namespace: example-prod" "$first"
-  ' bash "${SCRIPTS}/use-target" 2>&1)" &&
+    test "$(bash "$2" config current-context)" = gke_example-project_europe-west2_example-west2
+  ' bash "${SCRIPTS}/use-target" "${SCRIPTS}/kubectl" 2>&1)" &&
   [ "$(cat "${INHERITED}")" = original ] && [ "$(cat "${WORK}/.kube/config")" = default ] &&
   grep -qxF 'gcloud container clusters get-credentials example-west1 --project example-project --location europe-west1 --dns-endpoint' "${ROUTING_TEST_CALLS}" &&
   grep -qxF 'gcloud container clusters get-credentials example-west2 --project example-project --location europe-west2' "${ROUTING_TEST_CALLS}"; then

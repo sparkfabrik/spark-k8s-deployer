@@ -145,7 +145,7 @@
       fi
       SPARK_K8S_CLUSTER_RESOLVED=0
       export SPARK_K8S_CLUSTER_RESOLVED
-      unset SPARK_K8S_ROUTING_V2_CHECKED SPARK_K8S_AVAILABLE_TARGETS SPARK_K8S_RESOLVER_RC
+      unset SPARK_K8S_ROUTING_V2_CHECKED SPARK_K8S_KUBECONFIG_READY SPARK_K8S_AVAILABLE_TARGETS SPARK_K8S_RESOLVER_RC
       # Every skip path leaves K8S_CLUSTER_NAME, GCP_PROJECT_ID, K8S_LOCATION and
       # K8S_USE_DNS_ENDPOINT untouched: a job that cannot resolve keeps deploying to the
       # single-value cluster those variables describe.
@@ -227,4 +227,8 @@
       if [ -n "${SPARK_K8S_CONFIG:-}" ] && [ "${SPARK_K8S_CLUSTER_RESOLVED:-0}" != "1" ]; then
         echo "No cluster owns the current ref, skipping this job."
         exit 0
+      fi
+      if [ "${SPARK_K8S_ROUTING_V2_CHECKED:-}" = "1" ] && [ "${SPARK_K8S_KUBECONFIG_READY:-}" != "1" ]; then
+        echo "No kubeconfig was set up for the routing v2 target. Run .gke-kubeconfig or use-target before accessing Kubernetes." >&2
+        exit 1
       fi

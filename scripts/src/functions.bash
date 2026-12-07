@@ -34,11 +34,15 @@ print_debug_sleep_help() {
 
 require_legacy_cluster() {
   if [ "${SPARK_K8S_ROUTING_V2_CHECKED:-}" = 1 ]; then
-    if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = 1 ]; then
-      return 0
+    if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" != 1 ]; then
+      printf '%s\n' "No cluster owns the current ref." >&2
+      return 1
     fi
-    printf '%s\n' "No cluster owns the current ref." >&2
-    return 1
+    if [ "${SPARK_K8S_KUBECONFIG_READY:-}" != 1 ]; then
+      printf '%s\n' "No kubeconfig was set up for the routing v2 target. Run .gke-kubeconfig or use-target before accessing Kubernetes." >&2
+      return 1
+    fi
+    return 0
   fi
 
   if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = marker ] || {

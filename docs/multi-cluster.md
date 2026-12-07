@@ -7,6 +7,7 @@ each deploy job. The application controls the order with `needs`.
 ```yaml
 .deploy:
   script:
+    - !reference [.spark-k8s-require-cluster, script]
     - helm upgrade --install myapp ./chart -n "$KUBE_NAMESPACE"
 
 deploy-west1:

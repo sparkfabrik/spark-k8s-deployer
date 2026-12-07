@@ -214,27 +214,33 @@ routing_list_targets() {
 }
 
 routing_select_target() {
-  local requested="${1}" names target fields
-  local -a values
-  names="$(yq4 e ".envs[${RESOLVER_SELECTED}].targets | [.[].name] | join(\", \")" "${RESOLVER_CONFIG_FILE}")" || return 1
+  local requested="${1}" names choices index fields
+  local -a target_names values
+  names="$(yq4 e -r ".envs[${RESOLVER_SELECTED}].targets[].name" "${RESOLVER_CONFIG_FILE}")" || return 1
+  mapfile -t target_names <<<"${names}"
+  printf -v choices '%s, ' "${target_names[@]}"
+  choices="${choices%, }"
   if [ -z "${requested}" ]; then
-    if [[ "${names}" == *,* ]]; then
-      printf '%s\n' "${names}"
+    if [ "${#target_names[@]}" -gt 1 ]; then
+      printf '%s\n' "${choices}"
       return 5
     fi
-    requested="${names}"
+    requested="${target_names[0]}"
   fi
 
-  target="$(TARGET_NAME="${requested}" yq4 e -o=json -I=0 "
-    .envs[${RESOLVER_SELECTED}].targets[] | select(.name == strenv(TARGET_NAME))
-  " "${RESOLVER_CONFIG_FILE}")" || return 1
-  if [ -z "${target}" ]; then
-    _resolver_log "Unknown cluster '${requested}'. Choose one of: ${names}."
+  for index in "${!target_names[@]}"; do
+    if [ "${target_names[index]}" = "${requested}" ]; then
+      break
+    fi
+  done
+  if [ "${target_names[index]}" != "${requested}" ]; then
+    _resolver_log "Unknown cluster '${requested}'. Choose one of: ${choices}."
     return 1
   fi
-  if ! fields="$(yq4 e -e -p=json -r '
-    select(.ready) | [.name, .project_id, .location, .namespace, .dns_endpoint, .use_dns_endpoint] | .[]
-  ' - <<<"${target}" 2>/dev/null)"; then
+  if ! fields="$(yq4 e -e -r "
+    .envs[${RESOLVER_SELECTED}].targets[${index}] | select(.ready) |
+    [.name, .project_id, .location, .namespace, .dns_endpoint, .use_dns_endpoint] | .[]
+  " "${RESOLVER_CONFIG_FILE}" 2>/dev/null)"; then
     _resolver_log "Cluster '${requested}' is not ready."
     return 1
   fi
