@@ -4,6 +4,7 @@ set -uo pipefail
 TEST_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -P "${TEST_DIR}/../.." && pwd)"
 SCRIPTS="${ROOT_DIR}/scripts"
+unset SPARK_K8S_DEFER_KUBECONFIG
 WORK="$(mktemp -d)" || exit 1
 mkdir "${WORK}/shell-only" "${WORK}/no-parser" "${WORK}/broken-parser" "${WORK}/broken-text" "${WORK}/.kube"
 cleanup() {
@@ -319,6 +320,29 @@ if setup_output="$(SPARK_K8S_CLUSTER_RESOLVED=marker K8S_CLUSTER_NAME=example-ol
   report "shared GKE setup skips marker state with stale cluster variables"
 else
   report "shared GKE setup" "${setup_output}" "$(cat "${ROUTING_TEST_CALLS}")"
+fi
+
+kubeconfig_env=(
+  SPARK_K8S_CONFIG='' SPARK_K8S_CLUSTER_RESOLVED=1
+  K8S_CLUSTER_NAME=example-old K8S_LOCATION=europe-west1 GCP_PROJECT_ID=example-project
+  K8S_USE_DNS_ENDPOINT=0 KUBE_NAMESPACE=example-prod KUBECONFIG="${WORK}/template.kubeconfig"
+)
+: >"${ROUTING_TEST_CALLS}"
+if setup_output="$(env "${kubeconfig_env[@]}" SPARK_K8S_DEFER_KUBECONFIG=1 bash -ec "${kubeconfig_body}" 2>&1)" &&
+  [ ! -s "${ROUTING_TEST_CALLS}" ] && [ ! -e "${WORK}/template.kubeconfig" ]; then
+  report "GKE setup skips gcloud and kubectl when kubeconfig generation is deferred"
+else
+  report "GKE deferred setup" "${setup_output}" "$(cat "${ROUTING_TEST_CALLS}")"
+fi
+
+: >"${ROUTING_TEST_CALLS}"
+if setup_output="$(env "${kubeconfig_env[@]}" bash -ec "${kubeconfig_body}" 2>&1)" &&
+  grep -qxF 'gcloud container clusters get-credentials example-old --location europe-west1 --project example-project' "${ROUTING_TEST_CALLS}" &&
+  grep -qxF 'kubectl config set-context --current --namespace=example-prod' "${ROUTING_TEST_CALLS}" &&
+  grep -qxF 'namespace: example-prod' "${WORK}/template.kubeconfig"; then
+  report "GKE setup fetches credentials and scopes the context when defer is unset"
+else
+  report "GKE default setup" "${setup_output}" "$(cat "${ROUTING_TEST_CALLS}")"
 fi
 
 render_job_steps() {

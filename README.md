@@ -407,6 +407,10 @@ directory. The helper uses the target's endpoint mode and checks the GKE
 context, the namespace's default ServiceAccount and permission to get Pods.
 It writes a fresh, namespace-scoped kubeconfig after every check succeeds.
 
+Set `SPARK_K8S_DEFER_KUBECONFIG` to `"1"` in jobs that create their own per-target
+kubeconfigs. This skips credential generation and current-context setup in
+`.gke-kubeconfig`, even when `K8S_CLUSTER_NAME` is set.
+
 ```bash
 plan=$(/scripts/resolve-targets) || exit "$?"
 target=$(printf '%s\n' "$plan" | jq -c '.targets[0]') || exit "$?"
