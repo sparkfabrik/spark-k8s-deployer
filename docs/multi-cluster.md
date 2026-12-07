@@ -46,17 +46,55 @@ in a job that uses `use-target`.
 
 ## List clusters and diagnose errors
 
-Run `/scripts/list-targets` for a readable list with each cluster's name,
-primary flag, readiness, and namespace. Pass `--json` for scripts.
+Run `/scripts/list-targets` to see each cluster's name, readiness, and namespace.
+The list marks the primary as `(primary)` and shows it first, followed by the
+other clusters in configured order. Pass `--json` for scripts. If any cluster is
+unready, the command prints the list and exits `1`. A named ready cluster
+can still be used.
 
-- **Missing target.** Build and test setup can continue. A cluster-dependent
-  job must set `SPARK_K8S_TARGET` to one of the listed names or call
-  `use-target` before accessing Kubernetes.
-- **Unknown target or v1 mismatch.** Choose a cluster listed for the current
-  environment. With v1, use the resolved cluster name.
-- **Unready target.** Wait for the selected cluster to become ready.
-  `list-targets` still prints the list and exits `1` when any listed target
-  is unready. A named ready target can be used independently.
+### No cluster selected
+
+Shared setup prints this message and continues.
+
+```text
+Environment 'prod' runs on 2 clusters: example-west1 (primary), example-west4.
+This job selects none, so no cluster is configured. Build and test steps continue.
+To deploy, set SPARK_K8S_TARGET to one of these clusters in the deploy job.
+```
+
+A job that attempts to access Kubernetes without a selected cluster fails.
+
+```text
+This job needs a cluster, but environment 'prod' runs on 2 clusters and none is selected.
+Set SPARK_K8S_TARGET to one of: example-west1 (primary), example-west4.
+See https://github.com/sparkfabrik/spark-k8s-deployer/blob/master/docs/multi-cluster.md
+```
+
+If the guard lacks the environment or cluster list, it asks you to run shared
+setup with a compatible deployer image and set `SPARK_K8S_TARGET`.
+
+### Unknown cluster
+
+```text
+Cluster 'example-east1' is not part of environment 'prod'.
+Set SPARK_K8S_TARGET to one of: example-west1 (primary), example-west4.
+```
+
+For `use-target`, pass one of the listed names as the argument. With a v1
+publication, set `SPARK_K8S_TARGET` to the resolved cluster name.
+
+### Unready cluster
+
+```text
+Cluster 'example-west4' of environment 'prod' is not ready yet.
+Retry once it is published as ready, or deploy to another cluster: example-west1 (primary).
+```
+
+If every cluster is unready, the message ends with
+`No cluster of this environment is ready yet.`
+
+### Other errors
+
 - **Invalid publication or failed access check (exit `1`).** The command
   reports the problem with the routing, credentials, context, or namespace.
 - **Unclaimed ref (exit `3`).** The branch or tag does not resolve to an
