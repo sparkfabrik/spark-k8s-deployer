@@ -340,12 +340,12 @@ creation fails on an unresolved `!reference`.
 
 #### Tests
 
-The resolver has a test suite covering ref normalization, glob and regex
-semantics, ordering, the default fallback, specificity on the environment shape
-and the configuration errors. It needs `yq4`, `jv` and `jq`, so it runs inside
-the deployer image:
+The cluster resolver suite covers ref normalization, pattern matching, defaults
+and configuration errors. The routing v2 suite also tests marker handling and
+mocks `gcloud` and `kubectl` for kubeconfig preflight. Run both suites with the
+`yq4`, `jv` and `jq` shipped in the deployer image.
 
-```
+```bash
 make test-cluster-resolver
 ```
 
@@ -372,3 +372,47 @@ fixture is one of them: `name` is pattern-constrained in the real schema, so a
 cluster name carrying shell metacharacters is rejected by validation long before
 it reaches the resolver in production, which is the correct outcome and the
 reason that test needs the permissive schema to reach the code it covers.
+
+### Routing v2
+
+`/scripts/resolve-targets` resolves a Git ref to an environment with one to three
+targets. It reads the top-level `routing` section of the `SPARK_GEN_CONFIG_JSON`
+File variable and validates it against [the routing v2 schema](schemas/routing-v2.schema.json)
+when `jv` is available. The resolver also checks names, target counts, primary
+selection and ref patterns in the shell.
+
+The v1 environment shape's specificity rules apply. If no explicit pattern
+matches, the optional `default: true` environment claims the ref. Pipelines with
+neither a branch nor a tag skip resolution. The selected environment can deploy
+once all of its targets are ready.
+
+Projects with any multi-target environment publish a `SPARK_K8S_CONFIG` marker.
+Its `version` is `2`, its `source` is `SPARK_GEN_CONFIG_JSON`, and its `digest`
+must exactly match `routing.digest`. Projects with one target per environment
+can also publish the v1 configuration for existing deploy jobs.
+
+| Exit code | Result                                                                                                                                                                                 |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | Prints one JSON object with `env`, `multi` and `targets`. The primary target comes first, followed by the other targets in declared order. `multi` describes the selected environment. |
+| `1`       | Invalid routing or marker, tied claims, or an unready target in the selected environment.                                                                                              |
+| `3`       | No branch or tag, or no environment claims the ref.                                                                                                                                    |
+| `4`       | Routing is absent and legacy fallback is allowed.                                                                                                                                      |
+
+`/scripts/target-kubeconfig <target-json> <kubeconfig-path>` takes one target
+object from the resolver. Authenticate `gcloud` with Workload Identity Federation
+before calling it. Give each target a separate path in an existing job-local
+directory. The helper uses the target's endpoint mode and checks the GKE
+context, the namespace's default ServiceAccount and permission to get Pods.
+It writes a fresh, namespace-scoped kubeconfig after every check succeeds.
+
+```bash
+plan=$(/scripts/resolve-targets) || exit "$?"
+target=$(printf '%s\n' "$plan" | jq -c '.targets[0]') || exit "$?"
+/scripts/target-kubeconfig "$target" ./primary.kubeconfig
+```
+
+On a marker, `/scripts/resolve-cluster` exits `5` without export lines.
+Shared setup continues with `SPARK_K8S_CLUSTER_RESOLVED=marker` and skips
+kubeconfig generation. The shared legacy guard, deployer scripts, and stop and
+rollback jobs fail before a Kubernetes call. Update all deploy jobs to
+marker-aware templates and images before enabling multi-target routing.

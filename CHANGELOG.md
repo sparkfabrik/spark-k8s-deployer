@@ -10,6 +10,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- [2026.12.11] - `resolve-targets` resolves routing v2 to the ready targets of the current environment in primary-first order.
+- [2026.12.11] - `target-kubeconfig` builds an isolated, namespace-scoped GKE kubeconfig for one routing target.
 - [2026.10.27] - Renovate updates the `google-cloud-cli` tag and digest, and the `mkcert` version and commit, together.
 - [2026.10.26] - The deployer image is published for `linux/amd64` and `linux/arm64`.
 - [2026.10.26] - The published deployer image carries SBOM and provenance attestations.
@@ -40,6 +42,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- [2026.12.11] - Shared setup recognizes the routing v2 marker and legacy Kubernetes mutation jobs fail when it is present.
 - [2026.11.19] - The deployer image is based on `google-cloud-cli` 594.0.0-alpine (was 550.0.0-alpine).
 - [2026.11.19] - The Go build stage uses `golang` 1.27-alpine (was 1.25-alpine).
 - [2026.11.19] - The deployer image ships `docker buildx` 0.39.0 (was 0.25.0).
