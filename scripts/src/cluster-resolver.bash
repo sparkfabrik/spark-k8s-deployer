@@ -307,7 +307,7 @@ resolver_rank_compare() {
     if [ "${left[0]}" -gt "${right[0]}" ]; then
       printf '1'
     else
-      printf '-1'
+      printf '%s' '-1'
     fi
     return 0
   fi
@@ -321,7 +321,7 @@ resolver_rank_compare() {
     if [ "${left[1]}" -gt "${right[1]}" ]; then
       printf '1'
     else
-      printf '-1'
+      printf '%s' '-1'
     fi
     return 0
   fi
@@ -332,7 +332,7 @@ resolver_rank_compare() {
       if [ "${left[index]}" -lt "${right[index]}" ]; then
         printf '1'
       else
-        printf '-1'
+        printf '%s' '-1'
       fi
       return 0
     fi
