@@ -114,8 +114,8 @@ jobs:
         run: |
           shellcheck -x \
             scripts/resolve-cluster \
-            scripts/resolve-targets \
-            scripts/target-kubeconfig \
+            scripts/list-targets \
+            scripts/use-target \
             scripts/src/cluster-resolver.bash \
             scripts/src/routing-target.bash \
             scripts/src/routing-v2.bash \

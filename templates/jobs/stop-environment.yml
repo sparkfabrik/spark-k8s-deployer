@@ -9,7 +9,7 @@
 # The job runs without a repository checkout (GIT_STRATEGY: empty), so a job
 # extending this template must not read repository files in a script or
 # before_script override.
-# A routing v2 marker fails the job before authentication.
+# A multi-cluster environment requires SPARK_K8S_TARGET before authentication.
 #
 # You also need to set the relative rule to add the stop job only to 
 # the desired branch, since we simply disable it for production 
@@ -49,10 +49,10 @@
   # No Docker setup here, but the kubeconfig must point at the cluster owning this ref,
   # or helm uninstall runs against a stale context.
   before_script:
-    - !reference [.spark-k8s-reject-marker, script]
     - !reference [.gitlab-helper-functions, before_script]
-    - !reference [.gcp-wif, before_script]
     - !reference [.spark-k8s-cluster-resolver, before_script]
+    - !reference [.spark-k8s-reject-marker, script]
+    - !reference [.gcp-wif, before_script]
     - !reference [.gke-kubeconfig, before_script]
   script:
     - !reference [.spark-k8s-require-cluster, script]

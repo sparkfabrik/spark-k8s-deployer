@@ -93,9 +93,9 @@ routing_check_envs() {
   resolver_check_patterns "${file}"
 }
 
-resolve_targets() {
+routing_resolve_env() {
   local document='{}' document_version="" has_routing routing digest marker_digest version
-  local file multi_target_project ref kind default_index unready env
+  local file multi_target_project ref kind default_index
 
   if ! command -v yq4 >/dev/null 2>&1; then
     _resolver_log "The yq4 command is required to resolve routing v2."
@@ -162,6 +162,9 @@ resolve_targets() {
 
   resolver_config_file "${routing}" || return 1
   file="${RESOLVER_CONFIG_FILE}"
+  # Used by the shared environment accessors.
+  # shellcheck disable=SC2034
+  RESOLVER_ENTRIES_KEY=envs
   routing_validate_schema "${file}" || return 1
   routing_check_envs "${file}" || return 1
 
@@ -181,22 +184,81 @@ resolve_targets() {
   fi
 
   default_index="$(yq4 e '.envs | to_entries | .[] | select(.value.default == true) | .key' "${file}")" || return 1
-  resolver_select_env "${file}" "${ref}" "${kind}" "${default_index}" 2 || return $?
+  resolver_select_env "${file}" "${ref}" "${kind}" "${default_index}" 2
+}
 
-  unready="$(yq4 e ".envs[${RESOLVER_SELECTED}].targets | [.[] | select(.ready == false) | .name] | join(\", \")" "${file}")" || return 1
-  if [ -n "${unready}" ]; then
-    env="$(yq4 e ".envs[${RESOLVER_SELECTED}].env" "${file}")" || return 1
-    _resolver_log "Environment '${env}' has unready targets: ${unready}."
-    return 1
-  fi
-
-  yq4 e -o=json -I=0 "
+routing_list_targets() {
+  local format="${1}" listing unready
+  listing="$(yq4 e -o=json -I=0 "
     .envs[${RESOLVER_SELECTED}] |
     {\"env\": .env, \"multi\": (.targets | length > 1),
       \"targets\": (
         .targets | ([.[] | select(.primary)] + [.[] | select(.primary | not)]) |
-        map(pick([\"name\", \"primary\", \"project_id\", \"location\", \"namespace\", \"dns_endpoint\", \"use_dns_endpoint\"]))
+        map(pick([\"name\", \"primary\", \"ready\", \"namespace\"]))
       )
     }
-  " "${file}"
+  " "${RESOLVER_CONFIG_FILE}")" || return 1
+  if [ "${format}" = json ]; then
+    printf '%s\n' "${listing}"
+  else
+    yq4 e -p=json -r '
+      "Environment: " + .env,
+      (.targets[] | .name + " (primary: " + (.primary | to_string) + ", ready: " + (.ready | to_string) + ", namespace: " + .namespace + ")")
+    ' - <<<"${listing}" || return 1
+  fi
+  unready="$(yq4 e -p=json '[.targets[] | select(.ready == false) | .name] | join(", ")' - <<<"${listing}")" || return 1
+  if [ -n "${unready}" ]; then
+    _resolver_log "Environment has unready targets: ${unready}."
+    return 1
+  fi
+}
+
+routing_select_target() {
+  local requested="${1}" names target fields
+  local -a values
+  names="$(yq4 e ".envs[${RESOLVER_SELECTED}].targets | [.[].name] | join(\", \")" "${RESOLVER_CONFIG_FILE}")" || return 1
+  if [ -z "${requested}" ]; then
+    if [[ "${names}" == *,* ]]; then
+      printf '%s\n' "${names}"
+      return 5
+    fi
+    requested="${names}"
+  fi
+
+  target="$(TARGET_NAME="${requested}" yq4 e -o=json -I=0 "
+    .envs[${RESOLVER_SELECTED}].targets[] | select(.name == strenv(TARGET_NAME))
+  " "${RESOLVER_CONFIG_FILE}")" || return 1
+  if [ -z "${target}" ]; then
+    _resolver_log "Unknown cluster '${requested}'. Choose one of: ${names}."
+    return 1
+  fi
+  if ! fields="$(yq4 e -e -p=json -r '
+    select(.ready) | [.name, .project_id, .location, .namespace, .dns_endpoint, .use_dns_endpoint] | .[]
+  ' - <<<"${target}" 2>/dev/null)"; then
+    _resolver_log "Cluster '${requested}' is not ready."
+    return 1
+  fi
+  mapfile -t values <<<"${fields}"
+  ROUTING_TARGET_NAME="${values[0]}"
+  ROUTING_TARGET_PROJECT="${values[1]}"
+  ROUTING_TARGET_LOCATION="${values[2]}"
+  ROUTING_TARGET_NAMESPACE="${values[3]}"
+  ROUTING_TARGET_DNS_ENDPOINT="${values[4]}"
+  ROUTING_TARGET_DNS_FLAG=0
+  if [ "${values[5]}" = true ]; then
+    ROUTING_TARGET_DNS_FLAG=1
+  fi
+}
+
+routing_emit_selected_target() {
+  resolver_emit_connection "${ROUTING_TARGET_NAME}" "${ROUTING_TARGET_PROJECT}" "${ROUTING_TARGET_LOCATION}" \
+    "${ROUTING_TARGET_DNS_FLAG}" "${ROUTING_TARGET_DNS_ENDPOINT}"
+  _resolver_emit_export KUBE_NAMESPACE "${ROUTING_TARGET_NAMESPACE}"
+}
+
+resolve_routing_cluster() {
+  routing_resolve_env || return $?
+  routing_select_target "${SPARK_K8S_TARGET:-}" || return $?
+  resolver_warn_on_agent_variables
+  routing_emit_selected_target
 }

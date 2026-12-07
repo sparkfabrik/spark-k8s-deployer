@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 
-# Print the selected routing v2 environment and its targets as JSON.
+# Print the selected routing v2 environment and its targets.
 # Exit 0 selected, 1 invalid or unready, 3 no matching ref, 4 no routing v2.
+
+case "$#:${1:-}" in
+  0:) format=text ;;
+  1:--json) format=json ;;
+  *) printf '%s\n' "Usage: list-targets [--json]" >&2; exit 1 ;;
+esac
 
 SOURCE="${BASH_SOURCE[0]}"
 while [ -h "${SOURCE}" ]; do
@@ -18,10 +24,10 @@ source "${DEPLOY_ROOT_DIR}/src/routing-target.bash"
 # shellcheck source=scripts/src/routing-v2.bash
 source "${DEPLOY_ROOT_DIR}/src/routing-v2.bash"
 
-RESOLVER_ENTRIES_KEY=envs
 trap 'if [ -n "${RESOLVER_TMP_CONFIG_DIR}" ]; then
   rm -f -- "${RESOLVER_TMP_CONFIG_DIR}/cluster-config.yaml"
   rmdir -- "${RESOLVER_TMP_CONFIG_DIR}"
 fi' EXIT
 
-resolve_targets
+routing_resolve_env || exit $?
+routing_list_targets "${format}"

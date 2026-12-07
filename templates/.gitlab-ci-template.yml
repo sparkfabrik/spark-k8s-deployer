@@ -1,5 +1,5 @@
-# Shared setup continues on routing v2 markers. Cluster mutation jobs must use
-# the legacy cluster guard or resolve their targets from routing v2.
+# Shared setup selects one cluster. For multi-cluster environments, set
+# SPARK_K8S_TARGET per job or call /scripts/use-target from the job script.
 image: ${DEFAULT_IMAGE_REGISTRY}/${DEFAULT_IMAGE_REPOSITORY}:${DEFAULT_IMAGE_TAG}
 
 # MTU configuration: https://docs.gitlab.com/runner/executors/kubernetes/troubleshooting.html#curl-35-openssl-ssl_connect-ssl_error_syscall-in-connection-to-githubcom443

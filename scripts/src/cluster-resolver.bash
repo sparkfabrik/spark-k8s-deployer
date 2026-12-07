@@ -671,6 +671,15 @@ _resolver_emit_export() {
   printf "export %s='%s'\n" "${1}" "${value}"
 }
 
+resolver_emit_connection() {
+  _resolver_emit_export "K8S_CLUSTER_NAME" "${1}"
+  _resolver_emit_export "GCP_PROJECT_ID" "${2}"
+  _resolver_emit_export "K8S_LOCATION" "${3}"
+  _resolver_emit_export "K8S_USE_DNS_ENDPOINT" "${4}"
+  _resolver_emit_export "SPARK_K8S_CLUSTER_DNS_ENDPOINT" "${5}"
+  _resolver_emit_export "DISABLE_GITLAB_AGENT" "1"
+}
+
 # Print the export lines for the entry at the given index. The DNS endpoint is
 # exported but never logged. KUBE_NAMESPACE is exported on the environment shape
 # only: on the cluster shape the namespace stays a project variable.
@@ -720,12 +729,12 @@ resolver_emit_selected() {
     ;;
   esac
 
-  _resolver_emit_export "K8S_CLUSTER_NAME" "${name}"
-  _resolver_emit_export "GCP_PROJECT_ID" "${project_id}"
-  _resolver_emit_export "K8S_LOCATION" "${location}"
-  _resolver_emit_export "K8S_USE_DNS_ENDPOINT" "${use_dns_flag}"
-  _resolver_emit_export "SPARK_K8S_CLUSTER_DNS_ENDPOINT" "${dns_endpoint}"
-  _resolver_emit_export "DISABLE_GITLAB_AGENT" "1"
+  if [ -n "${SPARK_K8S_TARGET:-}" ] && [ "${SPARK_K8S_TARGET}" != "${name}" ]; then
+    _resolver_log "SPARK_K8S_TARGET '${SPARK_K8S_TARGET}' does not match the resolved cluster '${name}'."
+    return 1
+  fi
+
+  resolver_emit_connection "${name}" "${project_id}" "${location}" "${use_dns_flag}" "${dns_endpoint}"
 
   if [ "${RESOLVER_SHAPE}" = "envs" ]; then
     _resolver_emit_export "KUBE_NAMESPACE" "${namespace}"
@@ -882,14 +891,15 @@ resolve_cluster() {
     return 1
   fi
 
+  if resolver_has_marker_yaml "${SPARK_K8S_CONFIG}"; then
+    resolve_routing_cluster
+    return $?
+  fi
+
   if ! resolver_config_file "${SPARK_K8S_CONFIG}"; then
     return 1
   fi
   file="${RESOLVER_CONFIG_FILE}"
-
-  if resolver_has_marker_yaml "${file}"; then
-    return 5
-  fi
 
   # Schema first, so the operator sees a JSON Pointer rather than the coarser message below.
   if ! resolver_validate_schema "${file}"; then

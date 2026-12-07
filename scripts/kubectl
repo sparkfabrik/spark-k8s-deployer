@@ -21,7 +21,9 @@ CI_ENVIRONMENT_HOSTNAME="${CI_ENVIRONMENT_HOSTNAME/http:\/\//}"
 CI_ENVIRONMENT_HOSTNAME="${CI_ENVIRONMENT_HOSTNAME/https:\/\//}"
 export CI_ENVIRONMENT_HOSTNAME
 
-ensure_deploy_variables
-create_kubeconfig
+if [ "${SPARK_K8S_ROUTING_V2_CHECKED:-}" != 1 ]; then
+  ensure_deploy_variables
+  create_kubeconfig
+fi
 
 exec kubectl "${@}"

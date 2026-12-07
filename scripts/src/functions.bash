@@ -33,6 +33,14 @@ print_debug_sleep_help() {
 }
 
 require_legacy_cluster() {
+  if [ "${SPARK_K8S_ROUTING_V2_CHECKED:-}" = 1 ]; then
+    if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = 1 ]; then
+      return 0
+    fi
+    printf '%s\n' "No cluster owns the current ref." >&2
+    return 1
+  fi
+
   if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = marker ] || {
     [ -n "${SPARK_K8S_CONFIG:-}" ] &&
       (
@@ -42,7 +50,11 @@ require_legacy_cluster() {
         resolver_has_routing_marker
       )
   }; then
-    printf '%s\n' "Routing v2 marker detected. This legacy command requires a single-target configuration." >&2
+    if [ -n "${SPARK_K8S_AVAILABLE_TARGETS:-}" ]; then
+      printf 'Routing v2 marker detected. To select a cluster, set SPARK_K8S_TARGET to one of: %s\n' "${SPARK_K8S_AVAILABLE_TARGETS}" >&2
+    else
+      printf '%s\n' "Routing v2 marker detected. Run shared cluster setup with a compatible deployer image and set SPARK_K8S_TARGET for a multi-cluster environment." >&2
+    fi
     return 1
   elif [ "$?" -ne 1 ]; then
     printf '%s\n' "Unable to check SPARK_K8S_CONFIG for a routing v2 marker." >&2

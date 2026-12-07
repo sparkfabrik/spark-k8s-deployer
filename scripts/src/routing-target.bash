@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# yq4 predicate shared by the routing document and the standalone kubeconfig input.
+# yq4 predicate for a target in the routing document.
 # The identifiers also become command arguments and part of the GKE context name.
 # shellcheck disable=SC2016,SC2034
 ROUTING_TARGET_CONNECTION='
