@@ -33,6 +33,18 @@ print_debug_sleep_help() {
 }
 
 require_legacy_cluster() {
+  local publication_status=0
+  (
+    # A custom before_script may have skipped shared cluster resolution.
+    # shellcheck source=scripts/src/cluster-resolver.bash
+    source "${BASH_SOURCE[0]%/*}/cluster-resolver.bash"
+    resolver_check_publication
+  ) || publication_status=$?
+  if [ "${publication_status}" -ne 0 ] && [ "${publication_status}" -ne 1 ]; then
+    printf '%s\n' "Unable to check SPARK_K8S_CONFIG for a routing v2 marker." >&2
+    return 1
+  fi
+
   if [ "${SPARK_K8S_ROUTING_V2_CHECKED:-}" = 1 ]; then
     if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" != 1 ]; then
       printf '%s\n' "No cluster owns the current ref." >&2
@@ -45,31 +57,25 @@ require_legacy_cluster() {
     return 0
   fi
 
-  if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = marker ] || {
-    [ -n "${SPARK_K8S_CONFIG:-}" ] &&
-      (
-        # A custom before_script may have skipped shared cluster resolution.
-        # shellcheck source=scripts/src/cluster-resolver.bash
-        source "${BASH_SOURCE[0]%/*}/cluster-resolver.bash"
-        resolver_has_routing_marker
-      )
-  }; then
+  if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = marker ] || [ "${publication_status}" -eq 0 ]; then
     if [ -n "${SPARK_K8S_ROUTING_ENV:-}" ] && [ -n "${SPARK_K8S_AVAILABLE_TARGETS:-}" ]; then
       local primary count
       primary="${SPARK_K8S_AVAILABLE_TARGETS%%,*}"
       count="$(awk -F, '{print NF}' <<<"${SPARK_K8S_AVAILABLE_TARGETS}")"
-      printf "This job needs a cluster, but environment '%s' runs on %s clusters and none is selected.\n" \
-        "${SPARK_K8S_ROUTING_ENV}" "${count}" >&2
-      printf 'Set SPARK_K8S_TARGET to one of: %s (primary)%s.\n' \
-        "${primary}" "${SPARK_K8S_AVAILABLE_TARGETS#"${primary}"}" >&2
+      if [ "${count}" -eq 1 ]; then
+        printf "This job needs a cluster, but the only cluster '%s' in environment '%s' is not ready yet.\n" \
+          "${primary}" "${SPARK_K8S_ROUTING_ENV}" >&2
+      else
+        printf "This job needs a cluster, but environment '%s' runs on %s clusters and none is selected.\n" \
+          "${SPARK_K8S_ROUTING_ENV}" "${count}" >&2
+        printf 'Set SPARK_K8S_TARGET to one of: %s (primary)%s.\n' \
+          "${primary}" "${SPARK_K8S_AVAILABLE_TARGETS#"${primary}"}" >&2
+      fi
     else
       printf '%s\n' "This job needs a cluster, but none is selected." \
         "Run shared cluster setup with a compatible deployer image and set SPARK_K8S_TARGET to the cluster name." >&2
     fi
     printf '%s\n' "See https://github.com/sparkfabrik/spark-k8s-deployer/blob/master/docs/multi-cluster.md" >&2
-    return 1
-  elif [ "$?" -ne 1 ]; then
-    printf '%s\n' "Unable to check SPARK_K8S_CONFIG for a routing v2 marker." >&2
     return 1
   fi
 }
@@ -119,6 +125,9 @@ ping_kube() {
 }
 
 prepare-namespace() {
+  if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = marker ]; then
+    require_legacy_cluster || return 1
+  fi
   if [ -z "${KUBE_NAMESPACE}" ]; then
     echo "KUBE_NAMESPACE is missing."
     exit 1
@@ -179,7 +188,7 @@ apply-team-role-binding() {
 }
 
 create-ns-and-developer-role-bindings() {
-  prepare-namespace
+  prepare-namespace || return $?
   if [ -z "${CI_COMMIT_REF_SLUG}" ]; then
     echo "CI_COMMIT_REF_SLUG is missing."
     exit 1
@@ -217,6 +226,9 @@ create-ns-and-developer-role-bindings() {
 }
 
 helm-init() {
+  if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = marker ]; then
+    require_legacy_cluster || return 1
+  fi
   print-banner "HELM INIT"
   helm version
   helm repo add "stable" "https://charts.helm.sh/stable"

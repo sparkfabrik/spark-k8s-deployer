@@ -232,7 +232,7 @@ routing_list_targets() {
 }
 
 routing_select_target() {
-  local requested="${1}" count names choices index fields
+  local requested="${1}" count names choices index fields no_selection
   local -a target_names values
   names="$(yq4 e -p=json -r '.targets[].name' - <<<"${ROUTING_MATCHED_ENV}")" || return 1
   mapfile -t target_names <<<"${names}"
@@ -240,11 +240,19 @@ routing_select_target() {
   printf -v names '%s, ' "${target_names[@]}"
   names="${names%, }"
   choices="${target_names[0]} (primary)${names#"${target_names[0]}"}"
-  if [ -z "${requested}" ]; then
-    if [ "${count}" -gt 1 ]; then
-      _resolver_log "Environment '${ROUTING_ENV_NAME}' runs on ${count} clusters: ${choices}."
+  if [ -z "${requested}" ] ||
+    { [ "${2:-}" = shared-setup ] && [ "${count}" -eq 1 ] && [ "${requested}" = "${target_names[0]}" ]; }; then
+    no_selection="$(yq4 e -p=json '((.targets | length) > 1) or (.targets[0].ready == false)' - <<<"${ROUTING_MATCHED_ENV}")" || return 1
+    if [ "${no_selection}" = true ]; then
+      if [ "${count}" -gt 1 ]; then
+        _resolver_log "Environment '${ROUTING_ENV_NAME}' runs on ${count} clusters: ${choices}."
+      else
+        routing_log_unready_target "${target_names[0]}" || return 1
+      fi
       _resolver_log "This job selects none, so no cluster is configured. Build and test steps continue."
-      _resolver_log "To deploy, set SPARK_K8S_TARGET to one of these clusters in the deploy job."
+      if [ "${count}" -gt 1 ]; then
+        _resolver_log "To deploy, set SPARK_K8S_TARGET to one of these clusters in the deploy job."
+      fi
       printf '%s\n' "${names}"
       if [ "${ROUTING_INCLUDE_ENVIRONMENT:-0}" = 1 ]; then
         printf '%s\n' "${ROUTING_ENV_NAME}"
@@ -291,7 +299,7 @@ routing_emit_selected_target() {
 
 resolve_routing_cluster() {
   routing_resolve_env || return $?
-  routing_select_target "${SPARK_K8S_TARGET:-}" || return $?
+  routing_select_target "${SPARK_K8S_TARGET:-}" shared-setup || return $?
   resolver_warn_on_agent_variables
   routing_emit_selected_target
 }

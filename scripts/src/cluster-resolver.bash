@@ -411,6 +411,7 @@ resolver_has_marker_text() (
     marker_input="$(cat <"${marker_input}")" || return 2
   fi
   printf '%s\n' "${marker_input}" | awk '
+    /SPARK_GEN_CONFIG_JSON/ { mentions_source = 1 }
     /^[[:space:]#]/ { next }
     {
       gsub(/["\047]/, "")
@@ -424,7 +425,11 @@ resolver_has_marker_text() (
     }
     /(^|\n)version[[:blank:]]*:[[:blank:]]*2[[:blank:]]*(\n|$)/ { version = 1 }
     /(^|\n)source[[:blank:]]*:[[:blank:]]*SPARK_GEN_CONFIG_JSON[[:blank:]]*(\n|$)/ { source = 1 }
-    END { exit !(version && source) }
+    END {
+      if (version && source) exit 0
+      if (mentions_source) exit 2
+      exit 1
+    }
   '
 )
 
@@ -457,6 +462,35 @@ resolver_has_routing_marker() {
     resolver_has_marker_text
   fi
 }
+
+# Keep the publication check in sync with the standalone CI templates.
+resolver_check_publication() (
+  if resolver_has_routing_marker; then
+    return 0
+  elif [ "$?" -ne 1 ]; then
+    return 2
+  fi
+  [ -n "${SPARK_GEN_CONFIG_JSON:-}" ] || return 1
+  generator_input="${SPARK_GEN_CONFIG_JSON}"
+  if [ -f "${generator_input}" ]; then
+    generator_input="$(cat <"${generator_input}")" || return 2
+  fi
+  if command -v yq4 >/dev/null 2>&1; then
+    generator_version="$(printf '%s\n' "${generator_input}" |
+      yq4 ea -e -p=json -r '[.] | select(length == 1) | .[0] | .schema_version' -)" || return 2
+  elif command -v jq >/dev/null 2>&1; then
+    generator_version="$(printf '%s\n' "${generator_input}" |
+      jq -ers 'select(length == 1) | .[0].schema_version')" || return 2
+  else
+    printf '%s\n' "Unable to check SPARK_GEN_CONFIG_JSON without yq4 or jq." >&2
+    return 2
+  fi
+  if [ "${generator_version}" = 4 ]; then
+    printf '%s\n' "SPARK_GEN_CONFIG_JSON schema_version 4 requires routing and a matching SPARK_K8S_CONFIG marker." >&2
+    return 2
+  fi
+  return 1
+)
 
 # Validate against the generator schema and fail on violation. A missing jv or schema
 # copy only warns: the structural checks still cover the dangerous cases.
@@ -881,6 +915,14 @@ resolver_select_env() {
 resolve_cluster() {
   local file ref kind
 
+  if resolver_check_publication; then
+    resolve_routing_cluster
+    return $?
+  elif [ "$?" -ne 1 ]; then
+    _resolver_log "Unable to check SPARK_K8S_CONFIG for a routing v2 marker."
+    return 1
+  fi
+
   if [ -z "${SPARK_K8S_CONFIG:-}" ]; then
     _resolver_log "SPARK_K8S_CONFIG is not set, there is nothing to resolve."
     return 1
@@ -889,11 +931,6 @@ resolve_cluster() {
   if ! command -v yq4 >/dev/null 2>&1; then
     _resolver_log "The yq4 command is not available, the cluster configuration cannot be parsed."
     return 1
-  fi
-
-  if resolver_has_marker_yaml "${SPARK_K8S_CONFIG}"; then
-    resolve_routing_cluster
-    return $?
   fi
 
   if ! resolver_config_file "${SPARK_K8S_CONFIG}"; then

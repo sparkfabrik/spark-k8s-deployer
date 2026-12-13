@@ -1,6 +1,25 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
+kubeconfig_dir=""
+RESOLVER_TMP_CONFIG_DIR=""
+cleanup() {
+  local status=$?
+  if [ -n "${RESOLVER_TMP_CONFIG_DIR}" ]; then
+    rm -f -- "${RESOLVER_TMP_CONFIG_DIR}/cluster-config.yaml" || status=1
+    rmdir -- "${RESOLVER_TMP_CONFIG_DIR}" || status=1
+  fi
+  if [ -n "${kubeconfig_dir}" ]; then
+    rm -f -- "${kubeconfig_dir}/config" || status=1
+    rmdir -- "${kubeconfig_dir}" || status=1
+  fi
+  if [ "${status}" -ne 0 ]; then
+    printf '%s\n' 'exit 1'
+  fi
+  exit "${status}"
+}
+trap cleanup EXIT
+
 fail() {
   printf 'use-target: %s\n' "${1}" >&2
   exit 1
@@ -24,19 +43,6 @@ source "${DEPLOY_ROOT_DIR}/src/cluster-resolver.bash"
 source "${DEPLOY_ROOT_DIR}/src/routing-target.bash"
 # shellcheck source=scripts/src/routing-v2.bash
 source "${DEPLOY_ROOT_DIR}/src/routing-v2.bash"
-
-kubeconfig_dir=""
-cleanup() {
-  if [ -n "${RESOLVER_TMP_CONFIG_DIR}" ]; then
-    rm -f -- "${RESOLVER_TMP_CONFIG_DIR}/cluster-config.yaml"
-    rmdir -- "${RESOLVER_TMP_CONFIG_DIR}"
-  fi
-  if [ -n "${kubeconfig_dir}" ]; then
-    rm -f -- "${kubeconfig_dir}/config"
-    rmdir -- "${kubeconfig_dir}"
-  fi
-}
-trap cleanup EXIT
 
 routing_resolve_env || exit $?
 routing_select_target "${1}" || exit $?

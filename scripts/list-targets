@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # Print the selected routing v2 environment and its targets.
+# A deploy-all loop can stop on exit 1 if any target is unready.
 # Exit 0 selected, 1 invalid or unready, 3 no matching ref, 4 no routing v2.
 
 case "$#:${1:-}" in

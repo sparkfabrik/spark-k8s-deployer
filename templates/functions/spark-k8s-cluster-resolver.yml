@@ -53,10 +53,11 @@
 # BEFORE setup-gitlab-agent. KUBE_NAMESPACE is never unset before resolving: the shape
 # is unknown until the resolver has run, and on every skip path it is the project
 # variable a job still needs.
-# Unset $SPARK_K8S_CONFIG or a job image without the deployer scripts: skipped, no failure,
-# and the single-value K8S_* variables injected by the project are left untouched.
+# With a legacy publication, an unset $SPARK_K8S_CONFIG or a job image without
+# the deployer scripts skips resolution and preserves the injected K8S_* variables.
 # On routing v2, setup selects the only target or the one named by SPARK_K8S_TARGET.
-# With several targets and no selection, setup continues in state "marker".
+# With several targets and no selection, or one unready target, setup continues
+# in state "marker" with Kubernetes access blocked.
 # On routing v1, SPARK_K8S_TARGET must match the cluster resolved for the ref.
 # Written for POSIX sh and without an EXIT trap (.gcp-wif relies on its own).
 #
@@ -104,6 +105,7 @@
           marker_input="$(cat <"${marker_input}")" || return 2
         fi
         printf '%s\n' "${marker_input}" | awk '
+          /SPARK_GEN_CONFIG_JSON/ { mentions_source = 1 }
           /^[[:space:]#]/ { next }
           {
             gsub(/["\047]/, "")
@@ -117,27 +119,90 @@
           }
           /(^|\n)version[[:blank:]]*:[[:blank:]]*2[[:blank:]]*(\n|$)/ { version = 1 }
           /(^|\n)source[[:blank:]]*:[[:blank:]]*SPARK_GEN_CONFIG_JSON[[:blank:]]*(\n|$)/ { source = 1 }
-          END { exit !(version && source) }
+          END {
+            if (version && source) exit 0
+            if (mentions_source) exit 2
+            exit 1
+          }
         '
       )
+
+      # Keep the publication check in sync with the standalone template and resolver.
+      spark_k8s_check_publication() (
+        if spark_k8s_has_marker; then
+          return 0
+        elif [ "$?" -ne 1 ]; then
+          return 2
+        fi
+        [ -n "${SPARK_GEN_CONFIG_JSON:-}" ] || return 1
+        generator_input="${SPARK_GEN_CONFIG_JSON}"
+        if [ -f "${generator_input}" ]; then
+          generator_input="$(cat <"${generator_input}")" || return 2
+        fi
+        if command -v yq4 >/dev/null 2>&1; then
+          generator_version="$(printf '%s\n' "${generator_input}" |
+            yq4 ea -e -p=json -r '[.] | select(length == 1) | .[0] | .schema_version' -)" || return 2
+        elif command -v jq >/dev/null 2>&1; then
+          generator_version="$(printf '%s\n' "${generator_input}" |
+            jq -ers 'select(length == 1) | .[0].schema_version')" || return 2
+        else
+          printf '%s\n' "Unable to check SPARK_GEN_CONFIG_JSON without yq4 or jq." >&2
+          return 2
+        fi
+        if [ "${generator_version}" = 4 ]; then
+          printf '%s\n' "SPARK_GEN_CONFIG_JSON schema_version 4 requires routing and a matching SPARK_K8S_CONFIG marker." >&2
+          return 2
+        fi
+        return 1
+      )
+
+      spark_k8s_block_cluster_access() {
+        KUBECONFIG="$(mktemp -t spark-k8s-no-cluster.XXXXXX)" || return 1
+        case "${KUBECONFIG}" in
+          *:*) echo "The kubeconfig path must not contain a colon." >&2; return 1 ;;
+        esac
+        cat >"${KUBECONFIG}" <<'EOF' || return 1
+      apiVersion: v1
+      kind: Config
+      clusters:
+      - name: no-cluster
+        cluster:
+          server: https://127.0.0.1:invalid
+      contexts:
+      - name: no-cluster
+        context:
+          cluster: no-cluster
+      current-context: no-cluster
+      EOF
+        export KUBECONFIG
+        unset KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT
+      }
     - &spark-k8s-marker-guard |
+      publication_status=0
+      spark_k8s_check_publication || publication_status=$?
+      if [ "${publication_status}" -gt 1 ]; then
+        echo "Unable to check SPARK_K8S_CONFIG for a routing v2 marker." >&2
+        exit 1
+      fi
       if [ "${SPARK_K8S_CLUSTER_RESOLVED:-}" = "marker" ] ||
-        { [ "${SPARK_K8S_ROUTING_V2_CHECKED:-}" != "1" ] && spark_k8s_has_marker; }; then
+        { [ "${SPARK_K8S_ROUTING_V2_CHECKED:-}" != "1" ] && [ "${publication_status}" -eq 0 ]; }; then
         if [ -n "${SPARK_K8S_ROUTING_ENV:-}" ] && [ -n "${SPARK_K8S_AVAILABLE_TARGETS:-}" ]; then
           primary="${SPARK_K8S_AVAILABLE_TARGETS%%,*}"
           count="$(printf '%s\n' "${SPARK_K8S_AVAILABLE_TARGETS}" | awk -F, '{print NF}')"
-          printf "This job needs a cluster, but environment '%s' runs on %s clusters and none is selected.\n" \
-            "${SPARK_K8S_ROUTING_ENV}" "${count}" >&2
-          printf 'Set SPARK_K8S_TARGET to one of: %s (primary)%s.\n' \
-            "${primary}" "${SPARK_K8S_AVAILABLE_TARGETS#"${primary}"}" >&2
+          if [ "${count}" -eq 1 ]; then
+            printf "This job needs a cluster, but the only cluster '%s' in environment '%s' is not ready yet.\n" \
+              "${primary}" "${SPARK_K8S_ROUTING_ENV}" >&2
+          else
+            printf "This job needs a cluster, but environment '%s' runs on %s clusters and none is selected.\n" \
+              "${SPARK_K8S_ROUTING_ENV}" "${count}" >&2
+            printf 'Set SPARK_K8S_TARGET to one of: %s (primary)%s.\n' \
+              "${primary}" "${SPARK_K8S_AVAILABLE_TARGETS#"${primary}"}" >&2
+          fi
         else
           printf '%s\n' "This job needs a cluster, but none is selected." \
             "Run shared cluster setup with a compatible deployer image and set SPARK_K8S_TARGET to the cluster name." >&2
         fi
         printf '%s\n' "See https://github.com/sparkfabrik/spark-k8s-deployer/blob/master/docs/multi-cluster.md" >&2
-        exit 1
-      elif [ "$?" -ne 1 ]; then
-        echo "Unable to check SPARK_K8S_CONFIG for a routing v2 marker." >&2
         exit 1
       fi
 
@@ -217,12 +282,13 @@
       fi
     - *spark-k8s-marker-check
     - |
-      if [ "${SPARK_K8S_CLUSTER_RESOLVED}" != "marker" ] && spark_k8s_has_marker; then
+      if spark_k8s_check_publication; then
         case "${SPARK_K8S_RESOLVER_RC:-}" in
           0|3)
             # The resolver checked the publication and either selected a target or found no ref match.
             export SPARK_K8S_ROUTING_V2_CHECKED=1
             ;;
+          5) ;;
           *)
             unset K8S_CLUSTER_NAME GCP_PROJECT_ID K8S_LOCATION \
               K8S_USE_DNS_ENDPOINT SPARK_K8S_CLUSTER_DNS_ENDPOINT
@@ -230,6 +296,12 @@
             echo "This job selects no cluster. Build and test steps continue."
             ;;
         esac
+      elif [ "$?" -ne 1 ]; then
+        echo "Unable to check SPARK_K8S_CONFIG for a routing v2 marker." >&2
+        exit 1
+      fi
+      if [ "${SPARK_K8S_CLUSTER_RESOLVED}" = "marker" ]; then
+        spark_k8s_block_cluster_access || exit 1
       fi
       unset SPARK_K8S_RESOLVER_RC
 
