@@ -8,7 +8,7 @@ unset SPARK_GEN_CONFIG_JSON SPARK_K8S_CONFIG SPARK_K8S_DEFER_KUBECONFIG SPARK_K8
   SPARK_K8S_AVAILABLE_TARGETS SPARK_K8S_ROUTING_ENV SPARK_K8S_KUBECONFIG_READY
 WORK="$(mktemp -d)" || exit 1
 export TMPDIR="${WORK}"
-mkdir "${WORK}/shell-only" "${WORK}/no-parser" "${WORK}/broken-parser" "${WORK}/broken-text" "${WORK}/.kube" "${WORK}/kubeconfigs"
+mkdir "${WORK}/shell-only" "${WORK}/no-parser" "${WORK}/with-parser" "${WORK}/broken-parser" "${WORK}/broken-text" "${WORK}/.kube" "${WORK}/kubeconfigs"
 cleanup() {
   local dir
   for dir in "${WORK}/kubeconfigs/"*/; do
@@ -17,7 +17,7 @@ cleanup() {
       rmdir -- "${dir}"
     fi
   done
-  for dir in "${WORK}/.kube" "${WORK}/kubeconfigs" "${WORK}/shell-only" "${WORK}/no-parser" "${WORK}/broken-parser" "${WORK}/broken-text" "${WORK}"; do
+  for dir in "${WORK}/.kube" "${WORK}/kubeconfigs" "${WORK}/shell-only" "${WORK}/no-parser" "${WORK}/with-parser" "${WORK}/broken-parser" "${WORK}/broken-text" "${WORK}"; do
     rm -f -- "${dir:?}/"*
     rmdir -- "${dir}"
   done
@@ -297,6 +297,11 @@ for tool in gcloud kubectl helm; do
   ln -s "${TEST_DIR}/mock-command" "${WORK}/${tool}"
   ln -s "${TEST_DIR}/mock-command" "${WORK}/no-parser/${tool}"
 done
+# The deployer image path: the same shell tools and mocks plus a JSON parser.
+for entry in "${WORK}/no-parser/"*; do
+  ln -s "$(readlink "${entry}")" "${WORK}/with-parser/${entry##*/}"
+done
+ln -s "$(command -v jq)" "${WORK}/with-parser/jq"
 export PATH="${WORK}:${PATH}"
 
 assert_no_kube() {
@@ -416,13 +421,13 @@ for config in "${WORK}/multiline-marker" "${BLOCK_SCALAR_CONFIG}"; do
 done
 for config in "" "${LEGACY_CONFIG}"; do
   assert_no_kube "the shared legacy guard rejects v4 without its marker (${config##*/})" 1 "${MISSING_MARKER}" \
-    env PATH="${WORK}/no-parser" SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" sh -ec "${require_body}"
+    env PATH="${WORK}/with-parser" SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" sh -ec "${require_body}"
   # shellcheck disable=SC2016
   assert_no_kube "the Bash legacy guard rejects v4 without its marker (${config##*/})" 1 "${MISSING_MARKER}" \
-    env PATH="${WORK}/no-parser" SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" \
+    env PATH="${WORK}/with-parser" SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" \
     bash -ec 'source "$1"; require_legacy_cluster' bash "${SCRIPTS}/src/functions.bash"
   assert_no_kube "GKE setup rejects v4 without its marker even when deferred (${config##*/})" 1 "${MISSING_MARKER}" \
-    env PATH="${WORK}/no-parser" SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" \
+    env PATH="${WORK}/with-parser" SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" \
     SPARK_K8S_DEFER_KUBECONFIG=1 bash -ec "${kubeconfig_body}"
 done
 # Keep setup's informational output separate from the shell assertions.
@@ -442,7 +447,7 @@ for legacy_version in 3 40; do
 done
 
 printf '%s\n' '{"schema_version" :  4,"routing":{}}' >"${WORK}/compact-v4.json"
-assert_no_kube "parserless shared setup rejects a v4 file without its marker" 1 "${MISSING_MARKER}" \
+assert_no_kube "parserless shared setup skips the v4 check like cluster resolution" 0 '' \
   env PATH="${WORK}/no-parser" SPARK_GEN_CONFIG_JSON="${WORK}/compact-v4.json" \
   SPARK_K8S_CONFIG='' sh -ec "${quiet_setup}"
 # shellcheck disable=SC2016

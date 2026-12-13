@@ -108,7 +108,9 @@ If every cluster is unready, the message ends with
 
 - **Invalid publication or failed access check (exit `1`).** The command
   reports the problem with the routing, credentials, context, or namespace.
-  A schema version 4 publication requires its matching marker. Without `yq4`,
+  A schema version 4 publication requires its matching marker. Job images
+  without `yq4` or `jq` skip this check, as they skip cluster resolution.
+  Without `yq4`,
   marker-like input that mentions `SPARK_GEN_CONFIG_JSON` and cannot be
   recognized as a marker fails the job.
 - **Unclaimed ref (exit `3`).** The branch or tag does not resolve to an
