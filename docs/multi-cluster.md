@@ -1,7 +1,7 @@
 # Deploying to several clusters
 
 Shared setup configures access automatically when the current environment has one
-cluster. For an environment with several clusters, set `SPARK_K8S_TARGET` on
+ready cluster. For an environment with several clusters, set `SPARK_K8S_TARGET` on
 each deploy job. The application controls the order with `needs`.
 
 ```yaml
@@ -28,7 +28,8 @@ resolved for the ref.
 
 With routing v2 and an authenticated `gcloud`, call `use-target` before each
 operation. The command creates a fresh kubeconfig and exports its path and
-`KUBE_NAMESPACE` into the job shell when you evaluate its output.
+`KUBE_NAMESPACE` into the job shell when you evaluate its output. On failure it
+prints `exit 1` to stdout, so `eval "$(/scripts/use-target "$name")"` also fails.
 
 ```bash
 targets=$(/scripts/list-targets --json) || exit "$?"
@@ -62,7 +63,17 @@ This job selects none, so no cluster is configured. Build and test steps continu
 To deploy, set SPARK_K8S_TARGET to one of these clusters in the deploy job.
 ```
 
-A job that attempts to access Kubernetes without a selected cluster fails.
+When the sole cluster is unready, build and test steps also continue in this
+state. In an environment with multiple clusters, explicitly selecting an unready
+cluster fails setup. `use-target` always rejects an unready cluster.
+
+Shared setup replaces any inherited `KUBECONFIG` with a file whose server URL is
+invalid and unsets `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT`.
+Bare `kubectl` and `helm` commands that contact Kubernetes fail. The
+`prepare-namespace`, `create-ns-and-developer-role-bindings` and `helm-init`
+helpers also fail. Evaluating a successful `use-target` restores access.
+
+Cluster-dependent jobs using the shared guard get this diagnostic.
 
 ```text
 This job needs a cluster, but environment 'prod' runs on 2 clusters and none is selected.
@@ -97,6 +108,9 @@ If every cluster is unready, the message ends with
 
 - **Invalid publication or failed access check (exit `1`).** The command
   reports the problem with the routing, credentials, context, or namespace.
+  A schema version 4 publication requires its matching marker. Without `yq4`,
+  marker-like input that mentions `SPARK_GEN_CONFIG_JSON` and cannot be
+  recognized as a marker fails the job.
 - **Unclaimed ref (exit `3`).** The branch or tag does not resolve to an
   environment, or the pipeline has neither a branch nor a tag.
 - **Routing unavailable (exit `4`).** The commands require a routing v2

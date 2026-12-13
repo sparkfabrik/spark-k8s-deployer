@@ -32,6 +32,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- [2026.12.13] - Schema version 4 publications require a matching routing marker before cluster setup.
+- [2026.12.13] - Parserless jobs reject unrecognized marker text instead of falling back to v1.
+- [2026.12.13] - A failed `use-target` fails the job when evaluated in one line.
+- [2026.12.13] - Jobs without a selected routing v2 cluster block inherited and in-cluster Kubernetes access.
+
 - [2026.12.11] - Stop and rollback jobs reject an unresolved routing v2 marker before authentication, including in job images without the resolver or `yq4`.
 - [2026.12.11] - Routing v2 rejects incompatible generator documents, multi-document markers, tied environment claims and ref patterns with control characters.
 - [2026.11.20] - `helm-init` no longer stops on `dev`, `develop` and `review-*` refs when Kubernetes refuses the `project-<id>-viewer-binding` or `project-<id>-developer-binding` RoleBinding for lack of RBAC permissions: it prints a warning naming the binding and goes on to add the Helm repositories, and team access must then be granted outside the deploy job. Any other failure still stops the job.
@@ -44,6 +49,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - [2026.06.18] - `.gke-kubeconfig` now skips gracefully (without failing the job) when `gcloud` is not available in the job image or is not authenticated, instead of exiting non-zero. This prevents build and test jobs that inherit the global `before_script` but do not need cluster access from failing when `K8S_CLUSTER_NAME` is set as a global CI/CD variable. Generation is gated on `K8S_CLUSTER_NAME` alone and is no longer coupled to `ENABLE_GCP_WIF`, so any gcloud authentication method (WIF, runner service account, service account key) is supported. It still fails fast when `gcloud` is authenticated but a required variable is missing or `get-credentials` fails.
 
 ### Changed
+
+- [2026.12.13] - A v1 job fails when `SPARK_K8S_TARGET` differs from the resolved cluster.
+- [2026.12.13] - An unready sole target leaves the cluster unselected during automatic setup.
 
 - [2026.12.11] - Shared setup recognizes the routing v2 marker and legacy Kubernetes mutation jobs fail when it is present.
 - [2026.11.19] - The deployer image is based on `google-cloud-cli` 594.0.0-alpine (was 550.0.0-alpine).

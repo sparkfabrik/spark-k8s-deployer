@@ -375,8 +375,9 @@ reason that test needs the permissive schema to reach the code it covers.
 
 ### Routing v2
 
-Shared setup configures one cluster for a job. It uses the only cluster of
-the matched environment or the cluster named by `SPARK_K8S_TARGET`. See
+Shared setup configures the only ready target in a single-cluster environment
+or the ready target named by `SPARK_K8S_TARGET`. A sole unready target leaves
+Kubernetes access blocked while build and test steps continue. See
 [Deploying to several clusters](docs/multi-cluster.md) for job examples and
 the `list-targets` and `use-target` commands.
 
