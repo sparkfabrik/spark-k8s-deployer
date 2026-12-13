@@ -97,7 +97,7 @@ SCHEMA_PATH="${PATH}"
 for tool in bash yq4 dirname readlink mktemp rm rmdir grep awk cat; do
   ln -s "$(command -v "${tool}")" "${WORK}/shell-only/${tool}"
 done
-for tool in bash sh dirname readlink awk cat grep date mktemp chmod rm jq; do
+for tool in bash sh dirname readlink awk cat grep date mktemp chmod rm; do
   ln -s "$(command -v "${tool}")" "${WORK}/no-parser/${tool}"
 done
 
@@ -416,15 +416,40 @@ for config in "${WORK}/multiline-marker" "${BLOCK_SCALAR_CONFIG}"; do
 done
 for config in "" "${LEGACY_CONFIG}"; do
   assert_no_kube "the shared legacy guard rejects v4 without its marker (${config##*/})" 1 "${MISSING_MARKER}" \
-    env SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" sh -ec "${require_body}"
+    env PATH="${WORK}/no-parser" SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" sh -ec "${require_body}"
   # shellcheck disable=SC2016
   assert_no_kube "the Bash legacy guard rejects v4 without its marker (${config##*/})" 1 "${MISSING_MARKER}" \
-    env SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" \
+    env PATH="${WORK}/no-parser" SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" \
     bash -ec 'source "$1"; require_legacy_cluster' bash "${SCRIPTS}/src/functions.bash"
   assert_no_kube "GKE setup rejects v4 without its marker even when deferred (${config##*/})" 1 "${MISSING_MARKER}" \
     env PATH="${WORK}/no-parser" SPARK_K8S_CONFIG="${config}" SPARK_GEN_CONFIG_JSON="${CONFIG}" \
     SPARK_K8S_DEFER_KUBECONFIG=1 bash -ec "${kubeconfig_body}"
 done
+# Keep setup's informational output separate from the shell assertions.
+quiet_setup=$'{\n'"${setup_body}"$'\n} >/dev/null\n'
+for legacy_version in 3 40; do
+  # shellcheck disable=SC2016
+  assert_no_kube "parserless shared setup and guards preserve schema version ${legacy_version}" 0 '' \
+    env PATH="${WORK}/no-parser" SPARK_GEN_CONFIG_JSON="{\"schema_version\":${legacy_version}}" \
+    SPARK_K8S_CONFIG="${LEGACY_CONFIG}" K8S_CLUSTER_NAME=example-old \
+    bash -ec "${quiet_setup}"$'\n''
+      test "$SPARK_K8S_CLUSTER_RESOLVED" = 0
+      test "$K8S_CLUSTER_NAME" = example-old
+      source "$1"
+      require_legacy_cluster
+      SPARK_K8S_CLUSTER_RESOLVED=1
+    '$'\n'"${require_body}" bash "${SCRIPTS}/src/functions.bash"
+done
+
+printf '%s\n' '{"schema_version" :  4,"routing":{}}' >"${WORK}/compact-v4.json"
+assert_no_kube "parserless shared setup rejects a v4 file without its marker" 1 "${MISSING_MARKER}" \
+  env PATH="${WORK}/no-parser" SPARK_GEN_CONFIG_JSON="${WORK}/compact-v4.json" \
+  SPARK_K8S_CONFIG='' sh -ec "${quiet_setup}"
+# shellcheck disable=SC2016
+assert_no_kube --message "parserless shared setup still enters marker state with a v4 publication marker" 1 "${FALLBACK_MESSAGE}" \
+  env PATH="${WORK}/no-parser" SPARK_GEN_CONFIG_JSON="${WORK}/compact-v4.json" SPARK_K8S_CONFIG="${MARKER}" \
+  sh -ec "${quiet_setup}"$'\n''test "$SPARK_K8S_CLUSTER_RESOLVED" = marker'$'\n'"${require_body}"
+
 assert_no_kube "the shared legacy guard fails when the text check cannot classify input" 1 'Unable to check SPARK_K8S_CONFIG' \
   env PATH="${WORK}/broken-text:${WORK}/no-parser" SPARK_K8S_CLUSTER_RESOLVED=1 SPARK_K8S_CONFIG="${MARKER}" \
   sh -ec "${require_body}"$'\nhelm upgrade --install example'

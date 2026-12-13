@@ -145,9 +145,12 @@
         elif command -v jq >/dev/null 2>&1; then
           generator_version="$(printf '%s\n' "${generator_input}" |
             jq -ers 'select(length == 1) | .[0].schema_version')" || return 2
+        elif printf '%s\n' "${generator_input}" |
+          grep -E '(^|[{,])[[:space:]]*"schema_version"[[:space:]]*:[[:space:]]*4([^[:digit:]]|$)' >/dev/null; then
+          # The generator publishes compact JSON via jsonencode.
+          generator_version=4
         else
-          printf '%s\n' "Unable to check SPARK_GEN_CONFIG_JSON without yq4 or jq." >&2
-          return 2
+          return 1
         fi
         if [ "${generator_version}" = 4 ]; then
           printf '%s\n' "SPARK_GEN_CONFIG_JSON schema_version 4 requires routing and a matching SPARK_K8S_CONFIG marker." >&2
