@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Deployment routing v2",
+  "description": "The top-level routing section of SPARK_GEN_CONFIG_JSON.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "digest", "envs"],
+  "properties": {
+    "version": { "const": 2 },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-fA-F]{64}$" },
+    "envs": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/environment" },
+      "contains": { "required": ["default"], "properties": { "default": { "const": true } } },
+      "minContains": 0,
+      "maxContains": 1
+    }
+  },
+  "$defs": {
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["env", "refs", "targets"],
+      "properties": {
+        "env": { "type": "string", "pattern": "^[^\u0000-\u001f\u007f]+$" },
+        "refs": { "type": "array", "items": { "type": "string", "pattern": "^[^\u0000-\u001f\u007f-\u009f]+$" } },
+        "default": { "type": "boolean" },
+        "targets": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/target" },
+          "contains": { "required": ["primary"], "properties": { "primary": { "const": true } } },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "project_id", "location", "namespace", "dns_endpoint", "use_dns_endpoint", "primary", "ready"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+        "project_id": { "type": "string", "pattern": "^([a-z][a-z0-9-]{4,28}[a-z0-9])?$" },
+        "location": { "type": "string", "pattern": "^([a-z][a-z0-9-]*)?$" },
+        "namespace": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
+        "dns_endpoint": { "type": "string", "pattern": "^([a-zA-Z0-9][a-zA-Z0-9.-]*)?$" },
+        "use_dns_endpoint": { "type": "boolean" },
+        "primary": { "type": "boolean" },
+        "ready": { "type": "boolean" }
+      },
+      "if": { "properties": { "ready": { "const": true } } },
+      "then": {
+        "properties": { "project_id": { "minLength": 1 }, "location": { "minLength": 1 } },
+        "if": { "properties": { "use_dns_endpoint": { "const": true } } },
+        "then": { "properties": { "dns_endpoint": { "minLength": 1 } } }
+      }
+    }
+  }
+}

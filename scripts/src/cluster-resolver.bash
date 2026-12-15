@@ -307,7 +307,7 @@ resolver_rank_compare() {
     if [ "${left[0]}" -gt "${right[0]}" ]; then
       printf '1'
     else
-      printf '-1'
+      printf '%s' '-1'
     fi
     return 0
   fi
@@ -321,7 +321,7 @@ resolver_rank_compare() {
     if [ "${left[1]}" -gt "${right[1]}" ]; then
       printf '1'
     else
-      printf '-1'
+      printf '%s' '-1'
     fi
     return 0
   fi
@@ -332,7 +332,7 @@ resolver_rank_compare() {
       if [ "${left[index]}" -lt "${right[index]}" ]; then
         printf '1'
       else
-        printf '-1'
+        printf '%s' '-1'
       fi
       return 0
     fi
@@ -401,6 +401,102 @@ resolver_schema_file() {
     fi
   done
 }
+
+# Detect a canonical marker at the document root without a parser. Keep this in
+# sync with the standalone CI templates, which also run without the deployer image.
+resolver_has_marker_text() (
+  [ -n "${SPARK_K8S_CONFIG:-}" ] || return 1
+  marker_input="${SPARK_K8S_CONFIG}"
+  if [ -f "${marker_input}" ]; then
+    marker_input="$(cat <"${marker_input}")" || return 2
+  fi
+  printf '%s\n' "${marker_input}" | awk '
+    /SPARK_GEN_CONFIG_JSON/ { mentions_source = 1 }
+    /^[[:space:]#]/ { next }
+    {
+      gsub(/["\047]/, "")
+      sub(/[[:space:]]+#.*/, "")
+      sub(/^---[[:space:]]+/, "")
+    }
+    /^\{[^][{}]*\}[[:space:]]*$/ {
+      sub(/^\{[[:space:]]*/, "")
+      sub(/[[:space:]]*\}[[:space:]]*$/, "")
+      gsub(/,[[:blank:]]*/, "\n")
+    }
+    /(^|\n)version[[:blank:]]*:[[:blank:]]*2[[:blank:]]*(\n|$)/ { version = 1 }
+    /(^|\n)source[[:blank:]]*:[[:blank:]]*SPARK_GEN_CONFIG_JSON[[:blank:]]*(\n|$)/ { source = 1 }
+    END {
+      if (version && source) exit 0
+      if (mentions_source) exit 2
+      exit 1
+    }
+  '
+)
+
+# Look at the parsed root keys. A marker with a malformed or absent digest
+# still blocks legacy jobs. The v2 reader validates the full marker.
+resolver_has_marker_yaml() {
+  local config="${1}"
+  local found query
+  query='[select(tag == "!!map" and (.version | tag) == "!!int" and .version == 2 and
+  (.source | tag) == "!!str" and .source == "SPARK_GEN_CONFIG_JSON") |
+  pick(["version", "source", "digest"])] | length > 0'
+
+  if [ -f "${config}" ]; then
+    found="$(yq4 ea -p=yaml -o=yaml "${query}" -- "${config}" 2>/dev/null)" || return 2
+  else
+    found="$(printf '%s\n' "${config}" | yq4 ea -p=yaml -o=yaml "${query}" - 2>/dev/null)" || return 2
+  fi
+  case "${found}" in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+resolver_has_routing_marker() {
+  [ -n "${SPARK_K8S_CONFIG:-}" ] || return 1
+  if command -v yq4 >/dev/null 2>&1; then
+    resolver_has_marker_yaml "${SPARK_K8S_CONFIG}"
+  else
+    resolver_has_marker_text
+  fi
+}
+
+# Keep the publication check in sync with the standalone CI templates.
+resolver_check_publication() (
+  if resolver_has_routing_marker; then
+    return 0
+  elif [ "$?" -ne 1 ]; then
+    return 2
+  fi
+  [ -n "${SPARK_GEN_CONFIG_JSON:-}" ] || return 1
+  generator_input="${SPARK_GEN_CONFIG_JSON}"
+  if [ -f "${generator_input}" ]; then
+    generator_input="$(cat <"${generator_input}")" || return 2
+  fi
+  if command -v yq4 >/dev/null 2>&1; then
+    generator_version="$(printf '%s\n' "${generator_input}" |
+      yq4 ea -e -p=json -r '[.] | select(length == 1) | .[0] | (.schema_version // "none")' -)" || {
+      printf '%s\n' "SPARK_GEN_CONFIG_JSON is not a single JSON document." >&2
+      return 2
+    }
+  elif command -v jq >/dev/null 2>&1; then
+    generator_version="$(printf '%s\n' "${generator_input}" |
+      jq -ers 'select(length == 1) | .[0] | (.schema_version // "none")')" || {
+      printf '%s\n' "SPARK_GEN_CONFIG_JSON is not a single JSON document." >&2
+      return 2
+    }
+  else
+    # Without a JSON parser the check is skipped, like cluster resolution.
+    return 1
+  fi
+  if [ "${generator_version}" = 4 ]; then
+    printf '%s\n' "SPARK_GEN_CONFIG_JSON schema_version 4 requires routing and a matching SPARK_K8S_CONFIG marker." >&2
+    return 2
+  fi
+  return 1
+)
 
 # Validate against the generator schema and fail on violation. A missing jv or schema
 # copy only warns: the structural checks still cover the dangerous cases.
@@ -615,6 +711,15 @@ _resolver_emit_export() {
   printf "export %s='%s'\n" "${1}" "${value}"
 }
 
+resolver_emit_connection() {
+  _resolver_emit_export "K8S_CLUSTER_NAME" "${1}"
+  _resolver_emit_export "GCP_PROJECT_ID" "${2}"
+  _resolver_emit_export "K8S_LOCATION" "${3}"
+  _resolver_emit_export "K8S_USE_DNS_ENDPOINT" "${4}"
+  _resolver_emit_export "SPARK_K8S_CLUSTER_DNS_ENDPOINT" "${5}"
+  _resolver_emit_export "DISABLE_GITLAB_AGENT" "1"
+}
+
 # Print the export lines for the entry at the given index. The DNS endpoint is
 # exported but never logged. KUBE_NAMESPACE is exported on the environment shape
 # only: on the cluster shape the namespace stays a project variable.
@@ -664,12 +769,12 @@ resolver_emit_selected() {
     ;;
   esac
 
-  _resolver_emit_export "K8S_CLUSTER_NAME" "${name}"
-  _resolver_emit_export "GCP_PROJECT_ID" "${project_id}"
-  _resolver_emit_export "K8S_LOCATION" "${location}"
-  _resolver_emit_export "K8S_USE_DNS_ENDPOINT" "${use_dns_flag}"
-  _resolver_emit_export "SPARK_K8S_CLUSTER_DNS_ENDPOINT" "${dns_endpoint}"
-  _resolver_emit_export "DISABLE_GITLAB_AGENT" "1"
+  if [ -n "${SPARK_K8S_TARGET:-}" ] && [ "${SPARK_K8S_TARGET}" != "${name}" ]; then
+    _resolver_log "SPARK_K8S_TARGET '${SPARK_K8S_TARGET}' does not match the resolved cluster '${name}'."
+    return 1
+  fi
+
+  resolver_emit_connection "${name}" "${project_id}" "${location}" "${use_dns_flag}" "${dns_endpoint}"
 
   if [ "${RESOLVER_SHAPE}" = "envs" ]; then
     _resolver_emit_export "KUBE_NAMESPACE" "${namespace}"
@@ -728,21 +833,30 @@ resolver_select_cluster() {
 # Select the environment claiming the ref on the environment shape, setting
 # RESOLVER_SELECTED. Every pattern of every environment is tried and the most
 # specific match wins, so the order of the list never changes the outcome. Returns 3
-# when nothing claims the ref, 1 on an invalid pattern or a tie of equal rank.
+# when nothing claims the ref and no default index is provided, 1 on an invalid
+# pattern or a tie of equal rank.
 resolver_select_env() {
   local file="${1}"
   local ref="${2}"
   local kind="${3}"
-  local count index pattern rc rank order env
-  local best_rank="" best_env="" best_pattern=""
-  local tie_env="" tie_pattern=""
+  local default_index="${4:-}"
+  local routing_version="${5:-1}"
+  local count index pattern rc rank order env identity
+  local best_rank="" best_env="" best_pattern="" best_identity=""
+  local tie_env="" tie_pattern="" tie_identity=""
 
   count="$(resolver_entry_count "${file}")"
   RESOLVER_SELECTED=""
 
   index=0
   while [ "${index}" -lt "${count}" ]; do
-    env="$(resolver_entry_field "${file}" "${index}" "env")"
+    if [ "${routing_version}" = 2 ]; then
+      env="$(yq4 e -r ".envs[${index}].env | select(tag == \"!!str\")" "${file}")" || return 1
+      identity="${index}"
+    else
+      env="$(resolver_entry_field "${file}" "${index}" "env")"
+      identity="${env}"
+    fi
     while IFS= read -r pattern; do
       [ -n "${pattern}" ] || continue
       resolver_pattern_matches "${pattern}" "${ref}" "${kind}"
@@ -757,6 +871,7 @@ resolver_select_env() {
         best_rank="${rank}"
         best_env="${env}"
         best_pattern="${pattern}"
+        best_identity="${identity}"
         RESOLVER_SELECTED="${index}"
         continue
       fi
@@ -766,26 +881,32 @@ resolver_select_env() {
         best_rank="${rank}"
         best_env="${env}"
         best_pattern="${pattern}"
+        best_identity="${identity}"
         RESOLVER_SELECTED="${index}"
         # A more specific match settles what the previous tie could not.
-        tie_env=""
-        tie_pattern=""
-      elif [ "${order}" = "0" ] && [ "${env}" != "${best_env}" ]; then
+        tie_identity=""
+      elif [ "${order}" = "0" ] && [ "${identity}" != "${best_identity}" ]; then
         # Two environments claiming the ref with the same force: the generator
         # rejects such a project, so this can only be a hand written document.
         tie_env="${env}"
         tie_pattern="${pattern}"
+        tie_identity="${identity}"
       fi
     done < <(resolver_entry_refs "${file}" "${index}")
     index=$((index + 1))
   done
 
   if [ -z "${RESOLVER_SELECTED}" ]; then
+    if [ -n "${default_index}" ]; then
+      RESOLVER_SELECTED="${default_index}"
+      _resolver_log "The ref '${ref}' is claimed by no environment, using the default one."
+      return 0
+    fi
     _resolver_log "The ref '${ref}' is claimed by no environment, there is nothing to deploy."
     return 3
   fi
 
-  if [ -n "${tie_env}" ]; then
+  if [ -n "${tie_identity}" ]; then
     _resolver_log "The ref '${ref}' matches the pattern '${best_pattern}' of environment '${best_env}' and the pattern '${tie_pattern}' of environment '${tie_env}' at equal rank."
     return 1
   fi
@@ -796,9 +917,17 @@ resolver_select_env() {
 }
 
 # Resolve the cluster owning the current ref and print its export lines.
-# Returns 0 on selection, 3 when the pipeline has no ref, 1 on a configuration error.
+# Returns 0 on selection, 3 on no match, 5 for a routing v2 marker and 1 on error.
 resolve_cluster() {
   local file ref kind
+
+  if resolver_check_publication; then
+    resolve_routing_cluster
+    return $?
+  elif [ "$?" -ne 1 ]; then
+    _resolver_log "Unable to check SPARK_K8S_CONFIG for a routing v2 marker."
+    return 1
+  fi
 
   if [ -z "${SPARK_K8S_CONFIG:-}" ]; then
     _resolver_log "SPARK_K8S_CONFIG is not set, there is nothing to resolve."

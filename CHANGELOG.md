@@ -10,6 +10,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- [2026.12.11] - Shared setup configures the environment's only cluster automatically. Jobs can set `SPARK_K8S_TARGET` to choose a cluster in a multi-cluster environment.
+- [2026.12.11] - `list-targets` lists the current environment's clusters and their readiness.
+- [2026.12.11] - `use-target <name>` switches a job to a named cluster with a fresh, namespace-scoped GKE kubeconfig.
 - [2026.10.27] - Renovate updates the `google-cloud-cli` tag and digest, and the `mkcert` version and commit, together.
 - [2026.10.26] - The deployer image is published for `linux/amd64` and `linux/arm64`.
 - [2026.10.26] - The published deployer image carries SBOM and provenance attestations.
@@ -29,6 +32,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- [2026.12.13] - Schema version 4 publications require a matching routing marker before cluster setup.
+- [2026.12.13] - Parserless jobs reject unrecognized marker text instead of falling back to v1.
+- [2026.12.13] - A failed `use-target` fails the job when evaluated in one line.
+- [2026.12.13] - Jobs without a selected routing v2 cluster block inherited and in-cluster Kubernetes access.
+
+- [2026.12.11] - Stop and rollback jobs reject an unresolved routing v2 marker before authentication, including in job images without the resolver or `yq4`.
+- [2026.12.11] - Routing v2 rejects incompatible generator documents, multi-document markers, tied environment claims and ref patterns with control characters.
 - [2026.11.20] - `helm-init` no longer stops on `dev`, `develop` and `review-*` refs when Kubernetes refuses the `project-<id>-viewer-binding` or `project-<id>-developer-binding` RoleBinding for lack of RBAC permissions: it prints a warning naming the binding and goes on to add the Helm repositories, and team access must then be granted outside the deploy job. Any other failure still stops the job.
 - [2026.11.20] - A team RoleBinding with no users or groups configured is deleted instead of applied without subjects; a delete refused for lack of RBAC permissions prints a warning and the deploy continues.
 - [2026.11.20] - `prepare-namespace` creates the namespace only when it cannot read it, so an identity that can read its existing namespace no longer logs `namespaces is forbidden`.
@@ -40,6 +50,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- [2026.12.13] - A v1 job fails when `SPARK_K8S_TARGET` differs from the resolved cluster.
+- [2026.12.13] - An unready sole target leaves the cluster unselected during automatic setup.
+
+- [2026.12.11] - Shared setup recognizes the routing v2 marker and legacy Kubernetes mutation jobs fail when it is present.
 - [2026.11.19] - The deployer image is based on `google-cloud-cli` 594.0.0-alpine (was 550.0.0-alpine).
 - [2026.11.19] - The Go build stage uses `golang` 1.27-alpine (was 1.25-alpine).
 - [2026.11.19] - The deployer image ships `docker buildx` 0.39.0 (was 0.25.0).

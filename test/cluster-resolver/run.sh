@@ -634,9 +634,9 @@ assert_agent_coexistence() {
 
   if [ "${rc}" != "0" ]; then
     report_fail "${description}" "expected exit 0, got ${rc}"
-  elif ! printf '%s' "${output}" | grep -q "^export DISABLE_GITLAB_AGENT='1'$"; then
+  elif ! grep -q "^export DISABLE_GITLAB_AGENT='1'$" <<<"${output}"; then
     report_fail "${description}" "DISABLE_GITLAB_AGENT=1 was not exported"
-  elif ! printf '%s' "${errors}" | grep -q "GITLAB_AGENT_ID is set together with SPARK_K8S_CONFIG"; then
+  elif ! grep -q "GITLAB_AGENT_ID is set together with SPARK_K8S_CONFIG" <<<"${errors}"; then
     report_fail "${description}" "no warning about GITLAB_AGENT_ID on stderr"
   else
     report_pass "${description}"
@@ -657,9 +657,9 @@ assert_agent_setup_skipped() {
       bash -c 'source "'"${ROOT_DIR}"'/scripts/src/functions.bash"; setup-gitlab-agent' 2>&1
   )"
 
-  if printf '%s' "${output}" | grep -q "KUBECTL CALLED"; then
+  if grep -q "KUBECTL CALLED" <<<"${output}"; then
     report_fail "${description}" "kubectl was invoked:" "${output}"
-  elif ! printf '%s' "${output}" | grep -q "cluster resolver is active"; then
+  elif ! grep -q "cluster resolver is active" <<<"${output}"; then
     report_fail "${description}" "no resolver notice in the output"
   else
     report_pass "${description}"
@@ -712,7 +712,7 @@ assert_before_script() {
     report_fail "${description}" "expected exit 0, got ${rc}:" "${output}"
   elif [ "${variables}" != "${6}" ]; then
     report_fail "${description}" "unexpected variables: ${variables}" "expected: ${6}"
-  elif ! printf '%s' "${output}" | grep -qF -- "${7}"; then
+  elif ! grep -qF -- "${7}" <<<"${output}"; then
     report_fail "${description}" "log does not contain '${7}':" "${output}"
   else
     report_pass "${description}"
