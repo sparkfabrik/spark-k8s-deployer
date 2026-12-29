@@ -32,6 +32,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- [2026.12.29] - `.gcp-wif` removes its temporary token and credential files when the job ends, and no longer fails jobs that run with `set -u`.
 - [2026.12.13] - Schema version 4 publications require a matching routing marker before cluster setup.
 - [2026.12.13] - Parserless jobs reject unrecognized marker text instead of falling back to v1.
 - [2026.12.13] - A failed `use-target` fails the job when evaluated in one line.

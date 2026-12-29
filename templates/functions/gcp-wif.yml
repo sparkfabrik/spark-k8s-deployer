@@ -46,7 +46,8 @@
         chmod 600 "${GCP_WIF_CRED_FILE}"
 
         # Ensure temporary files are deleted on exit
-        trap 'rm -f "${GCP_WIF_TOKEN_FILE}" "${GCP_WIF_CRED_FILE}"' EXIT
+        # Expand the paths now: these variables are local and gone at exit.
+        trap "rm -f '${GCP_WIF_TOKEN_FILE}' '${GCP_WIF_CRED_FILE}'" EXIT
 
         # Write the OIDC token to the temporary file
         echo ${GITLAB_OIDC_TOKEN} >"${GCP_WIF_TOKEN_FILE}"
